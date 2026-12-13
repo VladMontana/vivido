@@ -3,12 +3,27 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from vivido.core import get_source_button_text
 
 
-
 def get_source_keyboard(url: str) -> InlineKeyboardMarkup:
     """Возвращает инлайн-кнопку для перехода к оригинальному видео."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=get_source_button_text(url), url=url)]
+        ]
+    )
+
+
+def get_add_to_group_keyboard(bot_username: str | None) -> InlineKeyboardMarkup:
+    """Возвращает инлайн-кнопку для добавления бота в группу."""
+    if not bot_username:
+        return InlineKeyboardMarkup(inline_keyboard=[])
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="➕ Добавить в группу",
+                    url=f"https://t.me/{bot_username}?startgroup=true",
+                )
+            ]
         ]
     )
 

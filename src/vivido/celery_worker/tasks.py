@@ -9,7 +9,6 @@ from vivido.core import clean_url, get_settings, get_source_button_text
 from vivido.extractor import extract_media_info
 from vivido.logger import logger
 
-
 settings = get_settings()
 _redis_client: redis.Redis | None = None
 
@@ -26,7 +25,7 @@ def process_media_url(
     self, chat_id: int, reply_to_message_id: int, url: str, quality: int = 1080
 ) -> bool:
     """
-    Celery-задача для обработки ссылки на медиа и отправки видео в Telegram.
+    Celery-задача для обработки ссылки на медиа (видео, фото, аудио) и отправки в Telegram.
     """
     logger.info(
         f"[Task {self.request.id}] Начинаем обработку URL: {url} (качество {quality}p) для чата {chat_id}"
@@ -40,7 +39,6 @@ def process_media_url(
         logger.error(f"[Task {self.request.id}] BOT_TOKEN не настроен!")
         return False
 
-    send_video_url = f"https://api.telegram.org/bot{bot_token}/sendVideo"
     reply_markup_json = json.dumps(
         {
             "inline_keyboard": [
@@ -57,7 +55,18 @@ def process_media_url(
             cached_data = json.loads(cached)
             media_type = cached_data.get("media_type", "video")
 
-            if media_type == "photo":
+            if media_type == "audio":
+                send_url = f"https://api.telegram.org/bot{bot_token}/sendAudio"
+                payload = {
+                    "chat_id": chat_id,
+                    "reply_to_message_id": reply_to_message_id,
+                    "audio": cached_data["file_id"],
+                    "title": cached_data.get("title", ""),
+                    "performer": cached_data.get("performer", ""),
+                    "duration": cached_data.get("duration", 0),
+                    "reply_markup": reply_markup_json,
+                }
+            elif media_type == "photo":
                 send_url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
                 payload = {
                     "chat_id": chat_id,
@@ -85,7 +94,7 @@ def process_media_url(
     except Exception as cache_err:
         logger.warning(f"[Task {self.request.id}] Ошибка чтения кэша Redis: {cache_err}")
 
-    # 2. Скачиваем и отправляем медиа (видео или фото)
+    # 2. Скачиваем и отправляем медиа (видео, фото или аудио)
     media = None
     try:
         media = extract_media_info(url, max_height=quality)
@@ -96,10 +105,14 @@ def process_media_url(
             )
             return False
 
-        # Отправляем точный статус в чат (upload_photo или upload_video)
-        action_name = (
-            "upload_photo" if media.media_type in ("photo", "photos") else "upload_video"
-        )
+        # Отправляем точный статус в чат
+        if media.media_type == "audio":
+            action_name = "upload_document"
+        elif media.media_type in ("photo", "photos"):
+            action_name = "upload_photo"
+        else:
+            action_name = "upload_video"
+
         try:
             requests.post(
                 f"https://api.telegram.org/bot{bot_token}/sendChatAction",
@@ -109,8 +122,36 @@ def process_media_url(
         except Exception:
             pass
 
-        if media.media_type == "photos" and len(media.file_paths) > 1:
+        if media.media_type == "audio":
+            send_url = f"https://api.telegram.org/bot{bot_token}/sendAudio"
+            payload = {
+                "chat_id": chat_id,
+                "reply_to_message_id": reply_to_message_id,
+                "title": media.title or "Audio",
+                "performer": media.performer or "Artist",
+                "duration": media.duration or 0,
+                "reply_markup": reply_markup_json,
+            }
+            files = {}
+            opened_files = []
+            try:
+                f_audio = open(media.file_path, "rb")
+                opened_files.append(f_audio)
+                ext = os.path.splitext(media.file_path)[1] or ".m4a"
+                mime = "audio/mp4" if ext.lower() == ".m4a" else "audio/mpeg"
+                files["audio"] = (f"audio{ext}", f_audio, mime)
 
+                if media.thumbnail_path and os.path.exists(media.thumbnail_path):
+                    f_thumb = open(media.thumbnail_path, "rb")
+                    opened_files.append(f_thumb)
+                    files["thumbnail"] = ("thumb.jpg", f_thumb, "image/jpeg")
+
+                response = requests.post(send_url, data=payload, files=files, timeout=120)
+            finally:
+                for f_obj in opened_files:
+                    f_obj.close()
+
+        elif media.media_type == "photos" and len(media.file_paths) > 1:
             send_url = f"https://api.telegram.org/bot{bot_token}/sendMediaGroup"
             media_items = []
             files = {}
@@ -139,6 +180,7 @@ def process_media_url(
             finally:
                 for f_obj in opened_files:
                     f_obj.close()
+
         elif media.media_type == "photo":
             send_url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
             payload = {
@@ -151,6 +193,7 @@ def process_media_url(
             with open(media.file_path, "rb") as photo_file:
                 files = {"photo": ("photo.jpg", photo_file, "image/jpeg")}
                 response = requests.post(send_url, data=payload, files=files, timeout=120)
+
         else:
             send_url = f"https://api.telegram.org/bot{bot_token}/sendVideo"
             payload = {
@@ -175,7 +218,9 @@ def process_media_url(
         try:
             res = response_json.get("result", {})
             file_id = None
-            if media.media_type == "video":
+            if media.media_type == "audio":
+                file_id = res.get("audio", {}).get("file_id")
+            elif media.media_type == "video":
                 file_id = res.get("video", {}).get("file_id")
             elif media.media_type == "photo":
                 photos = res.get("photo", [])
@@ -190,6 +235,9 @@ def process_media_url(
                         "media_type": media.media_type,
                         "file_id": file_id,
                         "caption": media.caption,
+                        "title": media.title,
+                        "performer": media.performer,
+                        "duration": media.duration,
                     }),
                     ex=604800,
                 )
@@ -197,7 +245,7 @@ def process_media_url(
         except Exception as save_cache_err:
             logger.warning(f"Не удалось сохранить в кэш: {save_cache_err}")
 
-        logger.info(f"[Task {self.request.id}] Медиа успешно отправлено в чат {chat_id}!")
+        logger.info(f"[Task {self.request.id}] Медиа ({media.media_type}) успешно отправлено в чат {chat_id}!")
         return True
 
     except requests.RequestException as req_err:
@@ -217,6 +265,8 @@ def process_media_url(
                 paths_to_clean.extend(media.file_paths)
             elif media.file_path:
                 paths_to_clean.append(media.file_path)
+            if media.thumbnail_path:
+                paths_to_clean.append(media.thumbnail_path)
         for p in paths_to_clean:
             if p and os.path.exists(p):
                 try:
@@ -224,6 +274,3 @@ def process_media_url(
                     logger.debug(f"Временный файл {p} успешно удален.")
                 except Exception as e:
                     logger.warning(f"Не удалось удалить временный файл {p}: {e}")
-
-
-

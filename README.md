@@ -10,17 +10,19 @@
   <img src="https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker&logoColor=white" alt="Docker" />
 </p>
 
-**Vivido** — высокопроизводительный асинхронный Telegram-бот для автоматического скачивания, обработки и отправки медиаконтента (видео, фото и галерей) из **TikTok**, **YouTube Shorts** и **X (Twitter)** в групповые чаты.
+**Vivido** — высокопроизводительный асинхронный Telegram-бот для автоматического скачивания, обработки и отправки медиаконтента (видео, фото, галерей и аудиотреков) из **YouTube**, **YouTube Music**, **SoundCloud**, **TikTok** и **X (Twitter)** в групповые чаты.
 
 ---
 
 ## 🌟 Ключевые возможности
 
 - 🎬 **Широкая поддержка платформ:**
-  - **YouTube:** Shorts (`youtube.com/shorts/...`, `youtu.be/...`) и **Community Posts** (`youtube.com/post/...`, посты с фото и галереями)
+  - **YouTube:** Shorts (`youtube.com/shorts/...`, `youtu.be/...`) и **Community Posts** (`youtube.com/post/...`, посты с фото и галереями).
+  - **YouTube Music:** треки (`music.youtube.com/watch?v=...`) с отправкой в нативный аудиоплеер Telegram (обложка, исполнитель, длительность).
+  - **SoundCloud:** треки (`soundcloud.com/...`, `on.soundcloud.com/...`).
   - **TikTok:** `tiktok.com/@.../video/...`, `vt.tiktok.com/...`, `vm.tiktok.com/...`
   - **X (Twitter):** видео, одиночные фото и **галереи / альбомы** в оригинальном качестве (`orig`).
-- ⚡ **Мгновенная отдача из кэша (Redis):** если медиа уже скачивалось ранее в запрошенном качестве, бот отправляет его за миллисекунды по Telegram `file_id`.
+- ⚡ **Мгновенная отдача из кэша (Redis):** если медиа или трек уже скачивались ранее, бот отправляет их за миллисекунды по Telegram `file_id`.
 - ⚙️ **Гибкая настройка качества (`/quality` / `/settings`):**
   - Возможность выбора **1080p (Full HD)** или **720p (Быстрее)** индивидуально для каждого чата.
   - Изменение настроек доступно **только администраторам** группы.
@@ -28,8 +30,8 @@
 - 🛡️ **Защита от флуда (Throttling Middleware):** умное ограничение частоты запросов от одного чата на уровне Redis.
 - 💬 **Красивое оформление сообщений:**
   - Текст и автор в виде аккуратной цитаты (Telegram quote).
-  - Интерактивная инлайн-кнопка перехода к источнику (`🎬 Смотреть на YouTube`, `🎵 Смотреть в TikTok`, `𝕏 Смотреть в X`).
-- 🔄 **Динамические статусы чата (Chat Actions):** отображение `«печатает...»`, `«отправляет видео...»` или `«отправляет фото...»` в зависимости от стадии и типа медиа.
+  - Интерактивная инлайн-кнопка перехода к источнику (`🎬 Смотреть на YouTube`, `🎵 Слушать в YouTube Music`, `☁️ Слушать в SoundCloud`, `🎵 Смотреть в TikTok`, `𝕏 Смотреть в X`).
+- 🔄 **Динамические статусы чата (Chat Actions):** отображение `«печатает...»`, `«отправляет видео...»`, `«отправляет фото...»` или `«отправляет аудио...»` в зависимости от типа медиа.
 - 👥 **Group-Only режим:** бот предназначен для работы в группах. В личных сообщениях бот предлагает кнопку быстрого добавления в группу (`startgroup=true`).
 
 ---
@@ -50,12 +52,14 @@ flowchart TD
     Worker --> Extractor["📦 Extractor Engine"]
     
     Extractor -->|"Видео"| YtDlp["🎬 yt-dlp + ffmpeg (H.264/AAC)"]
-    Extractor -->|"Фото / Альбомы"| PhotoAPI["📸 X/Twitter Photos API"]
+    Extractor -->|"Фото / Альбомы"| PhotoAPI["📸 X/Twitter & YouTube Posts API"]
+    Extractor -->|"Музыка"| AudioExtractor["🎵 Audio Extractor (M4A/MP3 + Cover)"]
     
     YtDlp --> Upload["📤 Telegram Bot API"]
     PhotoAPI --> Upload
+    AudioExtractor --> Upload
     
-    Upload -->|"sendVideo / sendPhoto / sendMediaGroup"| User
+    Upload -->|"sendVideo / sendPhoto / sendMediaGroup / sendAudio"| User
     Upload -->|"Сохранение file_id"| Redis
 ```
 
@@ -81,6 +85,8 @@ vivido/
 │       ├── cookies/              # Cookies для yt-dlp (опционально)
 │       │   └── cookies.txt
 │       ├── extractor/            # Диспетчер и модули извлечения медиа
+│       │   ├── __init__.py
+│       │   ├── audio.py          # Модуль скачивания треков (YouTube Music, SoundCloud)
 │       │   ├── media.py          # Оркестратор
 │       │   ├── photo.py          # Модуль скачивания фотографий и галерей
 │       │   └── video.py          # Модуль скачивания видео (yt-dlp)
@@ -174,8 +180,8 @@ docker compose logs -f
 
 - **Без открытых портов наружу:** Бот взаимодействует с Telegram через защищенный Long-polling канал.
 - **Python API вместо shell-команд:** Все вызовы `yt-dlp` происходят через нативный Python API, исключая Command Injection.
-- **Защита от SSRF:** Строгая фильтрация ссылок по whitelist доменов (YouTube, TikTok, X).
-- **Защита от исчерпания ресурсов:** Лимит размера файлов (50 МБ), запрет плейлистов и гарантированное удаление временных файлов в блоке `finally:`.
+- **Защита от SSRF:** Строгая фильтрация ссылок по whitelist доменов (YouTube, YouTube Music, SoundCloud, TikTok, X).
+- **Защита от исчерпания ресурсов:** Лимит размера файлов (50 МБ), лимит длительности аудио (до 20 мин), запрет плейлистов и гарантированное удаление временных файлов в блоке `finally:`.
 
 ---
 

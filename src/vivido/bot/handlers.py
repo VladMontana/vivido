@@ -3,12 +3,12 @@ import json
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatAction
 from aiogram.filters import Command, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, Message
 
 from vivido.celery_worker import process_media_url
 from vivido.connector import redis_manager
 from vivido.core import URL_PATTERN, clean_url
-from vivido.keyboards import get_quality_keyboard, get_source_keyboard
+from vivido.keyboards import get_add_to_group_keyboard, get_quality_keyboard, get_source_keyboard
 from vivido.logger import logger
 from vivido.middlewares import ThrottlingMiddleware
 
@@ -40,27 +40,21 @@ async def on_shutdown():
 async def handle_start(message: Message, bot: Bot):
     if message.chat.type == "private":
         bot_info = await bot.get_me()
-        add_to_group_kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="➕ Добавить в группу",
-                        url=f"https://t.me/{bot_info.username}?startgroup=true",
-                    )
-                ]
-            ]
-        )
         welcome_text = (
             "👋 <b>Привет!</b>\n\n"
             "🔒 Этот бот работает <b>только в группах</b>.\n"
-            "Добавьте меня в вашу группу, чтобы автоматически скачивать видео из <b>TikTok</b>, <b>YouTube Shorts</b> и <b>X (Twitter)</b>!"
+            "Добавьте меня в вашу группу, чтобы автоматически скачивать видео и музыку из <b>YouTube</b>, <b>YouTube Music</b>, <b>SoundCloud</b>, <b>TikTok</b> и <b>X (Twitter)</b>!"
         )
-        await message.answer(welcome_text, reply_markup=add_to_group_kb, parse_mode="HTML")
+        await message.answer(
+            welcome_text,
+            reply_markup=get_add_to_group_keyboard(bot_info.username),
+            parse_mode="HTML",
+        )
         return
 
     await message.answer(
         "👋 <b>Привет!</b> Я готов к работе в этой группе.\n"
-        "Отправляйте ссылки на TikTok, YouTube Shorts и X (Twitter)!\n\n"
+        "Отправляйте ссылки на YouTube, YouTube Music, SoundCloud, TikTok и X (Twitter)!\n\n"
         "⚙️ Настройка качества: /quality",
         parse_mode="HTML",
     )
@@ -70,27 +64,19 @@ async def handle_start(message: Message, bot: Bot):
 async def handle_help(message: Message, bot: Bot):
     if message.chat.type == "private":
         bot_info = await bot.get_me()
-        add_to_group_kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="➕ Добавить в группу",
-                        url=f"https://t.me/{bot_info.username}?startgroup=true",
-                    )
-                ]
-            ]
-        )
         await message.answer(
             "🔒 Бот работает только в группах. Добавьте его в группу для работы:",
-            reply_markup=add_to_group_kb,
+            reply_markup=get_add_to_group_keyboard(bot_info.username),
         )
         return
 
     help_text = (
         "ℹ️ <b>Как пользоваться в группе:</b>\n\n"
         "Отправьте сообщение, содержащее ссылку на:\n"
+        "• YouTube Music (<code>music.youtube.com/watch?v=...</code>)\n"
+        "• SoundCloud (<code>soundcloud.com/...</code>)\n"
         "• TikTok (<code>tiktok.com/@...</code>, <code>vt.tiktok.com/...</code>, <code>vm.tiktok.com/...</code>)\n"
-        "• YouTube Shorts (<code>youtube.com/shorts/...</code>)\n"
+        "• YouTube Shorts (<code>youtube.com/shorts/...</code>) и посты (<code>youtube.com/post/...</code>)\n"
         "• X / Twitter (<code>x.com/.../status/...</code> или <code>twitter.com/.../status/...</code>)\n\n"
         "Команды для администраторов:\n"
         "/quality или /settings — выбрать качество видео (1080p или 720p) для этой группы."
@@ -103,19 +89,9 @@ async def handle_help(message: Message, bot: Bot):
 async def handle_quality_command(message: Message, bot: Bot):
     if message.chat.type == "private":
         bot_info = await bot.get_me()
-        add_to_group_kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="➕ Добавить в группу",
-                        url=f"https://t.me/{bot_info.username}?startgroup=true",
-                    )
-                ]
-            ]
-        )
         await message.answer(
             "⚠️ Настройка качества доступна только внутри групп. Добавьте бота в группу для использования:",
-            reply_markup=add_to_group_kb,
+            reply_markup=get_add_to_group_keyboard(bot_info.username),
         )
         return
 
@@ -139,6 +115,10 @@ async def handle_quality_callback(callback: CallbackQuery, bot: Bot):
     if not isinstance(callback.message, Message) or not callback.data:
         return
 
+    parts = callback.data.split(":")
+    if len(parts) != 2 or parts[0] != "set_quality" or parts[1] not in ("720", "1080"):
+        return
+
     chat_id = callback.message.chat.id
     user_id = callback.from_user.id
     chat_type = callback.message.chat.type
@@ -156,7 +136,7 @@ async def handle_quality_callback(callback: CallbackQuery, bot: Bot):
         except Exception as err:
             logger.warning(f"Не удалось проверить права администратора: {err}")
 
-    quality = int(callback.data.split(":")[1])
+    quality = int(parts[1])
     await redis_manager.set(f"chat_quality:{chat_id}", str(quality))
     logger.info(f"Для чата {chat_id} установлено качество {quality}p")
 
@@ -181,20 +161,10 @@ async def handle_media_links(message: Message, bot: Bot):
     # Ограничение: бот обрабатывает ссылки ТОЛЬКО в группах
     if message.chat.type == "private":
         bot_info = await bot.get_me()
-        add_to_group_kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="➕ Добавить в группу",
-                        url=f"https://t.me/{bot_info.username}?startgroup=true",
-                    )
-                ]
-            ]
-        )
         await message.answer(
             "🔒 <b>Бот работает только в группах!</b>\n\n"
-            "Добавьте меня в вашу группу или чат, и я буду автоматически встраивать видео из <b>TikTok</b>, <b>YouTube Shorts</b> и <b>X (Twitter)</b>.",
-            reply_markup=add_to_group_kb,
+            "Добавьте меня в вашу группу или чат, и я буду автоматически встраивать видео и музыку из <b>YouTube</b>, <b>YouTube Music</b>, <b>SoundCloud</b>, <b>TikTok</b> и <b>X (Twitter)</b>.",
+            reply_markup=get_add_to_group_keyboard(bot_info.username),
             parse_mode="HTML",
         )
         return
@@ -221,7 +191,16 @@ async def handle_media_links(message: Message, bot: Bot):
             logger.info(
                 f"Найден кэш ({media_type}) для {raw_url}, мгновенная отправка по file_id..."
             )
-            if media_type == "photo":
+            if media_type == "audio":
+                await message.answer_audio(
+                    audio=data["file_id"],
+                    title=data.get("title", ""),
+                    performer=data.get("performer", ""),
+                    duration=data.get("duration", 0),
+                    reply_to_message_id=message.message_id,
+                    reply_markup=get_source_keyboard(raw_url),
+                )
+            elif media_type == "photo":
                 await message.answer_photo(
                     photo=data["file_id"],
                     caption=data.get("caption", ""),
@@ -245,7 +224,9 @@ async def handle_media_links(message: Message, bot: Bot):
     # 2. Показываем начальный статус обработки
     try:
         url_lower = raw_url.lower()
-        if ("youtube.com/shorts" in url_lower or "youtu.be" in url_lower or "tiktok.com" in url_lower) and "youtube.com/post" not in url_lower:
+        if "music.youtube.com" in url_lower or "soundcloud.com" in url_lower:
+            action = ChatAction.UPLOAD_DOCUMENT
+        elif ("youtube.com/shorts" in url_lower or "youtu.be" in url_lower or "tiktok.com" in url_lower) and "youtube.com/post" not in url_lower:
             action = ChatAction.UPLOAD_VIDEO
         else:
             action = ChatAction.TYPING

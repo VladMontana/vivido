@@ -5,6 +5,7 @@ import uuid
 
 import yt_dlp
 
+from vivido.extractor.cookies import find_cookie_file
 from vivido.logger import logger
 from vivido.schemas import MediaResult
 
@@ -18,19 +19,7 @@ def extract_video_info(url: str, max_height: int = 1080) -> MediaResult | None:
     temp_id = f"tg_bot_vid_{uuid.uuid4().hex}"
     outtmpl = os.path.join(temp_dir, f"{temp_id}.%(ext)s")
 
-    cookie_paths = [
-        "src/vivido/cookies/cookies.txt",
-        "/app/src/vivido/cookies/cookies.txt",
-        "cookies/cookies.txt",
-        "/app/cookies/cookies.txt",
-        "src/vivido/cookies.txt",
-        "/app/src/vivido/cookies.txt",
-        "cookies.txt",
-        "/app/cookies.txt",
-        os.path.join(os.path.dirname(os.path.dirname(__file__)), "cookies.txt"),
-    ]
-
-    cookiefile = next((p for p in cookie_paths if os.path.exists(p)), None)
+    cookiefile = find_cookie_file()
 
     ydl_opts = {
         "format": (
