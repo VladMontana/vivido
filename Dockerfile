@@ -1,9 +1,10 @@
 FROM python:3.13-slim
 
-# Установка системных зависимостей (ffmpeg необходим для yt-dlp)
+# Установка системных зависимостей (ffmpeg для yt-dlp, шрифты для демотиваторов)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     curl \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 # Установка uv

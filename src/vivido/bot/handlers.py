@@ -5,6 +5,7 @@ from aiogram.enums import ChatAction
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, Message
 
+from vivido.bot.sglypa_handlers import sglypa_router
 from vivido.celery_worker import process_media_url
 from vivido.connector import redis_manager
 from vivido.core import URL_PATTERN, clean_url
@@ -79,7 +80,12 @@ async def handle_help(message: Message, bot: Bot):
         "• YouTube Shorts (<code>youtube.com/shorts/...</code>) и посты (<code>youtube.com/post/...</code>)\n"
         "• X / Twitter (<code>x.com/.../status/...</code> или <code>twitter.com/.../status/...</code>)\n\n"
         "Команды для администраторов:\n"
-        "/quality или /settings — выбрать качество видео (1080p или 720p) для этой группы."
+        "/quality или /settings — выбрать качество видео (1080p или 720p) для этой группы.\n"
+        "/sglypa — настроить режим Сглыпы (вкл/выкл, шанс ответа, очистка памяти).\n\n"
+        "Мемы и фразы (Сглыпа):\n"
+        "/say — сгенерировать фразу из памяти чата\n"
+        "/meme — прислать случайный мем или демотиватор\n"
+        "/dem [текст] — сделать демотиватор (в ответ на фото или из архива чата)"
     )
     await message.answer(help_text, parse_mode="HTML")
 
@@ -149,7 +155,7 @@ async def handle_quality_callback(callback: CallbackQuery, bot: Bot):
         pass
 
 
-@dp.message(F.text)
+@dp.message(F.text, lambda msg: bool(msg.text and URL_PATTERN.search(msg.text)))
 async def handle_media_links(message: Message, bot: Bot):
     if not message.text:
         return
@@ -249,3 +255,6 @@ async def handle_media_links(message: Message, bot: Bot):
         logger.info(f"Задача Celery создана: ID={task.id} (качество {quality}p)")
     except Exception as exc:
         logger.error(f"Ошибка при постановке задачи в Celery: {exc}")
+
+
+dp.include_router(sglypa_router)

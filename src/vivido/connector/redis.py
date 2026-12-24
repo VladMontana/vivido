@@ -5,7 +5,6 @@ from redis.asyncio import Redis
 
 from vivido.core.config import get_settings
 
-
 settings = get_settings()
 
 
@@ -105,6 +104,65 @@ class RedisManager:
     async def delete(self, key: str) -> int:
         client = self._get_active_client()
         return await client.delete(self._build_key(key))
+
+    async def delete_by_pattern(self, pattern: str) -> int:
+        """Удаляет все ключи, совпадающие с шаблоном (с учётом prefix)."""
+        client = self._get_active_client()
+        full_pattern = self._build_key(pattern)
+        deleted = 0
+        batch: list[str] = []
+        async for key in client.scan_iter(match=full_pattern, count=200):
+            batch.append(key)
+            if len(batch) >= 200:
+                deleted += await client.delete(*batch)
+                batch.clear()
+        if batch:
+            deleted += await client.delete(*batch)
+        return deleted
+
+    async def hincrby_batch(self, items: list[tuple[str, str, int]]) -> None:
+        """Пакетно инкрементирует поля в хэшах Redis через pipeline."""
+        if not items:
+            return
+        client = self._get_active_client()
+        async with client.pipeline(transaction=False) as pipe:
+            for key, field, amount in items:
+                pipe.hincrby(self._build_key(key), field, amount)
+            await pipe.execute()
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        """Возвращает все пары поле-значение хэша Redis."""
+        client = self._get_active_client()
+        raw = await client.hgetall(self._build_key(key))
+        return {str(k): str(v) for k, v in raw.items()}
+
+    async def sadd(self, key: str, *values: str) -> int:
+        """Добавляет значения в множество Redis."""
+        if not values:
+            return 0
+        client = self._get_active_client()
+        return await client.sadd(self._build_key(key), *values)
+
+    async def srandmember(self, key: str, count: int = 1) -> list[str]:
+        """Возвращает случайные элементы из множества Redis."""
+        client = self._get_active_client()
+        result = await client.srandmember(self._build_key(key), number=count)
+        return [str(item) for item in result] if result else []
+
+    async def lpush_capped(self, key: str, value: str, max_len: int) -> None:
+        """Добавляет элемент в начало списка и обрезает список до max_len."""
+        client = self._get_active_client()
+        full_key = self._build_key(key)
+        async with client.pipeline(transaction=False) as pipe:
+            pipe.lpush(full_key, value)
+            pipe.ltrim(full_key, 0, max_len - 1)
+            await pipe.execute()
+
+    async def lrange(self, key: str, start: int = 0, stop: int = -1) -> list[str]:
+        """Возвращает срез списка Redis."""
+        client = self._get_active_client()
+        items = await client.lrange(self._build_key(key), start, stop)
+        return [str(item) for item in items]
 
     async def close(self) -> None:
         """

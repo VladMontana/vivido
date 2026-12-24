@@ -43,3 +43,22 @@ def get_quality_keyboard(current_quality: int = 1080) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def get_sglypa_keyboard(enabled: bool = True, chance: int = 10) -> InlineKeyboardMarkup:
+    """Возвращает инлайн-клавиатуру настроек режима Сглыпы для чата."""
+    toggle_text = "🟢 Сглыпа: Вкл" if enabled else "🔴 Сглыпа: Выкл"
+    chance_buttons = [
+        InlineKeyboardButton(
+            text=f"{value}% ✅" if chance == value else f"{value}%",
+            callback_data=f"sglypa:chance:{value}",
+        )
+        for value in (0, 5, 10, 20, 30)
+    ]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=toggle_text, callback_data="sglypa:toggle")],
+            chance_buttons,
+            [InlineKeyboardButton(text="🗑 Очистить память чата", callback_data="sglypa:clear")],
+        ]
+    )
