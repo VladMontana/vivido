@@ -9,7 +9,6 @@ from vivido.bot import dp
 from vivido.core import get_settings
 from vivido.logger import logger, setup_logger
 
-
 setup_logger()
 
 

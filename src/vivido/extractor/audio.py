@@ -11,12 +11,14 @@ from vivido.logger import logger
 from vivido.schemas import MediaResult
 
 
-def extract_audio_info(url: str, max_duration_sec: int = 1200) -> MediaResult | None:
+def extract_audio_info(
+    url: str, max_duration_sec: int = 1200, temp_dir: str | None = None
+) -> MediaResult | None:
     """
     Скачивает аудиотрек (YouTube Music, SoundCloud) во временный файл
     с извлечением обложки, исполнителя, названия и длительности.
     """
-    temp_dir = tempfile.gettempdir()
+    temp_dir = temp_dir if temp_dir is not None else tempfile.gettempdir()
     temp_id = f"tg_bot_aud_{uuid.uuid4().hex}"
     outtmpl = os.path.join(temp_dir, f"{temp_id}.%(ext)s")
 
@@ -56,7 +58,7 @@ def extract_audio_info(url: str, max_duration_sec: int = 1200) -> MediaResult | 
             ydl.download([url])
 
             # Находим скачанный аудиофайл (предпочитая .m4a, игнорируя временные и обложки)
-            ignored_exts = (".part", ".ytdl", ".jpg", ".png")
+            ignored_exts = (".part", ".ytdl", ".jpg", ".png", ".webp")
             candidates = [
                 fname
                 for fname in os.listdir(temp_dir)
@@ -132,7 +134,11 @@ def extract_audio_info(url: str, max_duration_sec: int = 1200) -> MediaResult | 
         return None
     finally:
         if result is None:
-            for fname in os.listdir(temp_dir):
+            try:
+                names = os.listdir(temp_dir)
+            except OSError:
+                names = []
+            for fname in names:
                 if fname.startswith(temp_id):
                     try:
                         os.remove(os.path.join(temp_dir, fname))

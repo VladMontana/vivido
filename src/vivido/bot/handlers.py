@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 from aiogram import Bot, Dispatcher, F
@@ -44,7 +45,9 @@ async def handle_start(message: Message, bot: Bot):
         welcome_text = (
             "👋 <b>Привет!</b>\n\n"
             "🔒 Этот бот работает <b>только в группах</b>.\n"
-            "Добавьте меня в вашу группу, чтобы автоматически скачивать видео и музыку из <b>YouTube</b>, <b>YouTube Music</b>, <b>SoundCloud</b>, <b>TikTok</b> и <b>X (Twitter)</b>!"
+            "Добавьте меня в вашу группу, чтобы автоматически скачивать видео и музыку из <b>YouTube</b>, <b>YouTube Music</b>, <b>SoundCloud</b>, <b>TikTok</b> и <b>X (Twitter)</b>!\n\n"
+            "🔐 <b>Важно для работы в группе:</b> чтобы бот видел ссылки и сообщения в группе, сделайте его <b>администратором группы</b> или отключите Privacy Mode в @BotFather (<code>/setprivacy</code> → <code>Disable</code>) и затем удалите и заново добавьте бота в группу. Иначе Telegram не присылает боту обычные сообщения.\n\n"
+            "🤡 Режим Сглыпы (мемы и фразы) по умолчанию выключен и включается администратором группы командой /sglypa."
         )
         await message.answer(
             welcome_text,
@@ -56,7 +59,9 @@ async def handle_start(message: Message, bot: Bot):
     await message.answer(
         "👋 <b>Привет!</b> Я готов к работе в этой группе.\n"
         "Отправляйте ссылки на YouTube, YouTube Music, SoundCloud, TikTok и X (Twitter)!\n\n"
-        "⚙️ Настройка качества: /quality",
+        "🔐 <b>Важно для работы:</b> если я уже <b>администратор группы</b>, всё будет работать. Если нет — из-за Privacy Mode я могу не видеть обычные ссылки: сделайте меня <b>администратором группы</b> или отключите Privacy Mode в @BotFather (<code>/setprivacy</code> → <code>Disable</code>) и затем удалите и заново добавьте бота в группу.\n\n"
+        "⚙️ Настройка качества: /quality (для администраторов)\n"
+        "🤡 /sglypa — настройка режима мемов Сглыпы администратором группы (по умолчанию выключен).",
         parse_mode="HTML",
     )
 
@@ -79,9 +84,10 @@ async def handle_help(message: Message, bot: Bot):
         "• TikTok (<code>tiktok.com/@...</code>, <code>vt.tiktok.com/...</code>, <code>vm.tiktok.com/...</code>)\n"
         "• YouTube Shorts (<code>youtube.com/shorts/...</code>) и посты (<code>youtube.com/post/...</code>)\n"
         "• X / Twitter (<code>x.com/.../status/...</code> или <code>twitter.com/.../status/...</code>)\n\n"
+        "🔐 <b>Требование Privacy Mode:</b> чтобы бот видел ссылки и сообщения, сделайте его <b>администратором группы</b> ИЛИ отключите Privacy Mode в @BotFather (<code>/setprivacy</code> → <code>Disable</code>) и удалите с повторным добавлением (перепригласите) бота в группу.\n\n"
         "Команды для администраторов:\n"
         "/quality или /settings — выбрать качество видео (1080p или 720p) для этой группы.\n"
-        "/sglypa — настроить режим Сглыпы (вкл/выкл, шанс ответа, очистка памяти).\n\n"
+        "/sglypa — настроить режим Сглыпы (только для администраторов; по умолчанию выключен; вкл/выкл, шанс ответа, очистка памяти — с подтверждением).\n\n"
         "Мемы и фразы (Сглыпа):\n"
         "/say — сгенерировать фразу из памяти чата\n"
         "/meme — прислать случайный мем или демотиватор\n"
@@ -125,25 +131,46 @@ async def handle_quality_callback(callback: CallbackQuery, bot: Bot):
     if len(parts) != 2 or parts[0] != "set_quality" or parts[1] not in ("720", "1080"):
         return
 
+    chat_type = callback.message.chat.type
+    if chat_type not in ("group", "supergroup"):
+        await callback.answer(
+            "⚠️ Настройка качества доступна только в группах.",
+            show_alert=True,
+        )
+        return
+
     chat_id = callback.message.chat.id
     user_id = callback.from_user.id
-    chat_type = callback.message.chat.type
 
-    # Проверка прав администратора в группах
-    if chat_type in ("group", "supergroup"):
-        try:
-            member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
-            if member.status not in ("creator", "administrator"):
-                await callback.answer(
-                    "⚠️ Только администраторы чата могут изменять качество видео!",
-                    show_alert=True,
-                )
-                return
-        except Exception as err:
-            logger.warning(f"Не удалось проверить права администратора: {err}")
+    # Проверка прав администратора (fail-closed)
+    try:
+        member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
+    except Exception as err:
+        logger.warning(f"Не удалось проверить права администратора: {err}")
+        await callback.answer(
+            "⚠️ Не удалось проверить права администратора. Попробуйте позже.",
+            show_alert=True,
+        )
+        return
+
+    if member.status not in ("creator", "administrator"):
+        await callback.answer(
+            "⚠️ Только администраторы чата могут изменять качество видео!",
+            show_alert=True,
+        )
+        return
 
     quality = int(parts[1])
-    await redis_manager.set(f"chat_quality:{chat_id}", str(quality))
+    try:
+        await redis_manager.set(f"chat_quality:{chat_id}", str(quality))
+    except Exception as exc:
+        logger.error(f"Ошибка при сохранении качества для чата {chat_id} в Redis: {exc}")
+        await callback.answer(
+            "⚠️ Не удалось сохранить настройку. Попробуйте позже.",
+            show_alert=True,
+        )
+        return
+
     logger.info(f"Для чата {chat_id} установлено качество {quality}p")
 
     await callback.answer(f"✅ Качество для этой группы: {quality}p!")
@@ -169,7 +196,8 @@ async def handle_media_links(message: Message, bot: Bot):
         bot_info = await bot.get_me()
         await message.answer(
             "🔒 <b>Бот работает только в группах!</b>\n\n"
-            "Добавьте меня в вашу группу или чат, и я буду автоматически встраивать видео и музыку из <b>YouTube</b>, <b>YouTube Music</b>, <b>SoundCloud</b>, <b>TikTok</b> и <b>X (Twitter)</b>.",
+            "Добавьте меня в вашу группу или чат, и я буду автоматически встраивать видео и музыку из <b>YouTube</b>, <b>YouTube Music</b>, <b>SoundCloud</b>, <b>TikTok</b> и <b>X (Twitter)</b>.\n\n"
+            "🔐 Для работы в группе сделайте бота администратором группы или отключите Privacy Mode в @BotFather (<code>/setprivacy</code> → <code>Disable</code>) и перепригласите бота в группу.",
             reply_markup=get_add_to_group_keyboard(bot_info.username),
             parse_mode="HTML",
         )
@@ -246,7 +274,8 @@ async def handle_media_links(message: Message, bot: Bot):
 
     # 3. Неблокирующая постановка задачи в очередь Celery с учетом качества
     try:
-        task = process_media_url.delay(
+        task = await asyncio.to_thread(
+            process_media_url.delay,
             chat_id=message.chat.id,
             reply_to_message_id=message.message_id,
             url=raw_url,
@@ -255,6 +284,13 @@ async def handle_media_links(message: Message, bot: Bot):
         logger.info(f"Задача Celery создана: ID={task.id} (качество {quality}p)")
     except Exception as exc:
         logger.error(f"Ошибка при постановке задачи в Celery: {exc}")
+        try:
+            await message.answer(
+                "⚠️ Не удалось поставить ссылку в очередь обработки. Попробуйте позже.",
+                reply_to_message_id=message.message_id,
+            )
+        except Exception as answer_exc:
+            logger.warning(f"Не удалось отправить уведомление об ошибке очереди: {answer_exc}")
 
 
 dp.include_router(sglypa_router)

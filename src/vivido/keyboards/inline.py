@@ -62,3 +62,18 @@ def get_sglypa_keyboard(enabled: bool = True, chance: int = 10) -> InlineKeyboar
             [InlineKeyboardButton(text="🗑 Очистить память чата", callback_data="sglypa:clear")],
         ]
     )
+
+
+def get_sglypa_clear_confirm_keyboard() -> InlineKeyboardMarkup:
+    """Возвращает клавиатуру подтверждения очистки памяти чата."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="⚠️ Да, очистить память",
+                    callback_data="sglypa:clear_confirm",
+                ),
+                InlineKeyboardButton(text="Отмена", callback_data="sglypa:clear_cancel"),
+            ]
+        ]
+    )

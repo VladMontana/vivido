@@ -120,14 +120,22 @@ class RedisManager:
             deleted += await client.delete(*batch)
         return deleted
 
-    async def hincrby_batch(self, items: list[tuple[str, str, int]]) -> None:
+    async def hincrby_batch(
+        self, items: list[tuple[str, str, int]], ttl_seconds: int | None = None
+    ) -> None:
         """Пакетно инкрементирует поля в хэшах Redis через pipeline."""
         if not items:
             return
         client = self._get_active_client()
         async with client.pipeline(transaction=False) as pipe:
+            full_keys: set[str] = set()
             for key, field, amount in items:
-                pipe.hincrby(self._build_key(key), field, amount)
+                full_key = self._build_key(key)
+                pipe.hincrby(full_key, field, amount)
+                full_keys.add(full_key)
+            if ttl_seconds is not None:
+                for full_key in full_keys:
+                    pipe.expire(full_key, ttl_seconds)
             await pipe.execute()
 
     async def hgetall(self, key: str) -> dict[str, str]:
@@ -136,12 +144,16 @@ class RedisManager:
         raw = await client.hgetall(self._build_key(key))
         return {str(k): str(v) for k, v in raw.items()}
 
-    async def sadd(self, key: str, *values: str) -> int:
+    async def sadd(self, key: str, *values: str, ttl_seconds: int | None = None) -> int:
         """Добавляет значения в множество Redis."""
         if not values:
             return 0
         client = self._get_active_client()
-        return await client.sadd(self._build_key(key), *values)
+        full_key = self._build_key(key)
+        added = await client.sadd(full_key, *values)
+        if ttl_seconds is not None:
+            await client.expire(full_key, ttl_seconds)
+        return added
 
     async def srandmember(self, key: str, count: int = 1) -> list[str]:
         """Возвращает случайные элементы из множества Redis."""
@@ -149,13 +161,17 @@ class RedisManager:
         result = await client.srandmember(self._build_key(key), number=count)
         return [str(item) for item in result] if result else []
 
-    async def lpush_capped(self, key: str, value: str, max_len: int) -> None:
+    async def lpush_capped(
+        self, key: str, value: str, max_len: int, ttl_seconds: int | None = None
+    ) -> None:
         """Добавляет элемент в начало списка и обрезает список до max_len."""
         client = self._get_active_client()
         full_key = self._build_key(key)
         async with client.pipeline(transaction=False) as pipe:
             pipe.lpush(full_key, value)
             pipe.ltrim(full_key, 0, max_len - 1)
+            if ttl_seconds is not None:
+                pipe.expire(full_key, ttl_seconds)
             await pipe.execute()
 
     async def lrange(self, key: str, start: int = 0, stop: int = -1) -> list[str]:

@@ -65,7 +65,9 @@ def test_process_media_url_audio_cache_miss(monkeypatch, tmp_path):
         performer="C418",
         duration=216,
     )
-    monkeypatch.setattr(tasks, "extract_media_info", lambda url, max_height: media_result)
+    monkeypatch.setattr(
+        tasks, "extract_media_info", lambda url, max_height, temp_dir=None: media_result
+    )
 
     mock_resp = MagicMock()
     mock_resp.ok = True
@@ -92,8 +94,13 @@ def test_process_media_url_audio_cache_miss(monkeypatch, tmp_path):
     assert send_audio_call.kwargs["data"]["duration"] == 216
     assert "audio" in send_audio_call.kwargs["files"]
 
-    mock_redis.set.assert_called_once()
-    set_args, set_kwargs = mock_redis.set.call_args
+    cache_set_calls = [
+        c
+        for c in mock_redis.set.call_args_list
+        if c.kwargs.get("ex") == 604800 and not c.kwargs.get("nx")
+    ]
+    assert len(cache_set_calls) == 1
+    set_args, set_kwargs = cache_set_calls[0]
     assert set_kwargs["ex"] == 604800
     saved_cache = json.loads(set_args[1])
     assert saved_cache["media_type"] == "audio"

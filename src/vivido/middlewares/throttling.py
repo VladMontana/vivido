@@ -9,7 +9,6 @@ from vivido.core import URL_PATTERN
 from vivido.logger import logger
 
 
-
 class ThrottlingMiddleware(BaseMiddleware):
     """
     Middleware для ограничения частоты обработки медиа-ссылок от одного чата.

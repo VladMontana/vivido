@@ -1,6 +1,8 @@
 from vivido.sglypa.demotivator import create_demotivator
 from vivido.sglypa.markov import generate_phrase, learn_message, tokenize_text
 from vivido.sglypa.storage import (
+    DEFAULT_CHANCE,
+    MEMORY_TTL_SECONDS,
     clear_chat_memory,
     get_random_media,
     get_random_photo,
@@ -11,6 +13,8 @@ from vivido.sglypa.storage import (
 )
 
 __all__ = [
+    "DEFAULT_CHANCE",
+    "MEMORY_TTL_SECONDS",
     "clear_chat_memory",
     "create_demotivator",
     "generate_phrase",

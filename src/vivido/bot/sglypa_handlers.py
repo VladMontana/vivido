@@ -6,7 +6,11 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
-from vivido.keyboards import get_add_to_group_keyboard, get_sglypa_keyboard
+from vivido.keyboards import (
+    get_add_to_group_keyboard,
+    get_sglypa_clear_confirm_keyboard,
+    get_sglypa_keyboard,
+)
 from vivido.logger import logger
 from vivido.sglypa import (
     clear_chat_memory,
@@ -35,6 +39,32 @@ async def _require_group(message: Message, bot: Bot) -> bool:
         reply_markup=get_add_to_group_keyboard(bot_info.username),
     )
     return False
+
+
+async def _is_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
+    """Проверяет права администратора чата (fail-closed при любой ошибке)."""
+    if not user_id:
+        return False
+    try:
+        member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
+        return member.status in ("creator", "administrator")
+    except Exception as err:
+        logger.warning(
+            f"[Sglypa] Не удалось проверить права администратора "
+            f"(chat_id={chat_id}, user_id={user_id}): {err}"
+        )
+        return False
+
+
+def _format_sglypa_settings_text(enabled: bool, chance: int) -> str:
+    status_label = "включён" if enabled else "выключен"
+    return (
+        "🤡 <b>Настройки Сглыпы для этого чата:</b>\n\n"
+        f"• Статус: <b>{status_label}</b>\n"
+        f"• Шанс случайного ответа: <b>{chance}%</b>\n\n"
+        "<i>Бот учится только на сообщениях и медиа этого чата. "
+        "Память хранится до 30 дней без активности.</i>"
+    )
 
 
 async def _send_demotivator_from_file_id(
@@ -187,16 +217,21 @@ async def handle_dem_command(message: Message, command: CommandObject, bot: Bot)
 async def handle_sglypa_command(message: Message, bot: Bot) -> None:
     if not await _require_group(message, bot):
         return
-    enabled, chance = await get_sglypa_settings(message.chat.id)
-    status_label = "включён" if enabled else "выключен"
-    text = (
-        "🤡 <b>Настройки Сглыпы для этого чата:</b>\n\n"
-        f"• Статус: <b>{status_label}</b>\n"
-        f"• Шанс случайного ответа: <b>{chance}%</b>\n\n"
-        "<i>Бот учится только на сообщениях и медиа этого чата.</i>"
-    )
+
+    user_id = message.from_user.id if message.from_user else 0
+    if not await _is_admin(bot, message.chat.id, user_id):
+        await message.answer("⚠️ Настройки Сглыпы доступны только администраторам чата.")
+        return
+
+    try:
+        enabled, chance = await get_sglypa_settings(message.chat.id)
+    except Exception as exc:
+        logger.warning(f"[Sglypa] Ошибка чтения настроек чата {message.chat.id}: {exc}")
+        await message.answer("⚠️ Не удалось загрузить настройки Сглыпы. Попробуйте позже.")
+        return
+
     await message.answer(
-        text,
+        _format_sglypa_settings_text(enabled, chance),
         reply_markup=get_sglypa_keyboard(enabled=enabled, chance=chance),
         parse_mode="HTML",
     )
@@ -207,48 +242,100 @@ async def handle_sglypa_callback(callback: CallbackQuery, bot: Bot) -> None:
     if not isinstance(callback.message, Message) or not callback.data:
         return
 
+    if callback.message.chat.type not in ("group", "supergroup"):
+        await callback.answer("Настройки доступны только в группах", show_alert=True)
+        return
+
     chat_id = callback.message.chat.id
-    if callback.message.chat.type in ("group", "supergroup"):
-        try:
-            member = await bot.get_chat_member(chat_id=chat_id, user_id=callback.from_user.id)
-            if member.status not in ("creator", "administrator"):
-                await callback.answer(
-                    "⚠️ Только администраторы чата могут менять настройки Сглыпы!",
-                    show_alert=True,
-                )
-                return
-        except Exception as err:
-            logger.warning(f"Не удалось проверить права администратора: {err}")
+    if not await _is_admin(bot, chat_id, callback.from_user.id):
+        await callback.answer(
+            "⚠️ Только администраторы чата могут менять настройки Сглыпы!",
+            show_alert=True,
+        )
+        return
 
     parts = callback.data.split(":")
     action = parts[1] if len(parts) >= 2 else ""
 
-    enabled, chance = await get_sglypa_settings(chat_id)
-    if action == "toggle" and len(parts) == 2:
-        enabled = not enabled
-        await set_sglypa_enabled(chat_id, enabled)
-        await callback.answer("Сглыпа включён ✅" if enabled else "Сглыпа выключен 🔴")
-    elif action == "chance" and len(parts) == 3 and parts[2] in _VALID_CHANCES:
-        chance = int(parts[2])
-        await set_sglypa_chance(chat_id, chance)
-        await callback.answer(f"Шанс ответа: {chance}%")
-    elif action == "clear" and len(parts) == 2:
-        deleted = await clear_chat_memory(chat_id)
-        await callback.answer(f"Память чата очищена (удалено ключей: {deleted})", show_alert=True)
-        return
-    else:
+    if action == "clear" and len(parts) == 2:
+        await callback.answer("Подтвердите очистку памяти чата")
+        try:
+            await callback.message.edit_reply_markup(
+                reply_markup=get_sglypa_clear_confirm_keyboard()
+            )
+        except Exception:
+            pass
         return
 
-    status_label = "включён" if enabled else "выключен"
-    text = (
-        "🤡 <b>Настройки Сглыпы для этого чата:</b>\n\n"
-        f"• Статус: <b>{status_label}</b>\n"
-        f"• Шанс случайного ответа: <b>{chance}%</b>\n\n"
-        "<i>Бот учится только на сообщениях и медиа этого чата.</i>"
-    )
+    if action == "clear_confirm" and len(parts) == 2:
+        try:
+            deleted = await clear_chat_memory(chat_id)
+        except Exception as exc:
+            logger.warning(f"[Sglypa] Ошибка очистки памяти чата {chat_id}: {exc}")
+            await callback.answer(
+                "⚠️ Не удалось очистить память чата. Попробуйте позже.", show_alert=True
+            )
+            return
+
+        await callback.answer(
+            f"Память чата очищена (удалено ключей: {deleted})", show_alert=True
+        )
+        try:
+            enabled, chance = await get_sglypa_settings(chat_id)
+        except Exception as exc:
+            logger.warning(f"[Sglypa] Ошибка чтения настроек чата {chat_id}: {exc}")
+            return
+        try:
+            await callback.message.edit_text(
+                _format_sglypa_settings_text(enabled, chance),
+                reply_markup=get_sglypa_keyboard(enabled=enabled, chance=chance),
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+        return
+
+    if action == "clear_cancel" and len(parts) == 2:
+        try:
+            enabled, chance = await get_sglypa_settings(chat_id)
+        except Exception as exc:
+            logger.warning(f"[Sglypa] Ошибка чтения настроек чата {chat_id}: {exc}")
+            await callback.answer(
+                "⚠️ Не удалось загрузить настройки. Попробуйте позже.", show_alert=True
+            )
+            return
+        await callback.answer("Отменено")
+        try:
+            await callback.message.edit_reply_markup(
+                reply_markup=get_sglypa_keyboard(enabled=enabled, chance=chance)
+            )
+        except Exception:
+            pass
+        return
+
+    try:
+        enabled, chance = await get_sglypa_settings(chat_id)
+        if action == "toggle" and len(parts) == 2:
+            enabled = not enabled
+            await set_sglypa_enabled(chat_id, enabled)
+            await callback.answer("Сглыпа включён ✅" if enabled else "Сглыпа выключен 🔴")
+        elif action == "chance" and len(parts) == 3 and parts[2] in _VALID_CHANCES:
+            chance = int(parts[2])
+            await set_sglypa_chance(chat_id, chance)
+            await callback.answer(f"Шанс ответа: {chance}%")
+        else:
+            await callback.answer()
+            return
+    except Exception as exc:
+        logger.warning(f"[Sglypa] Ошибка обновления настроек чата {chat_id}: {exc}")
+        await callback.answer(
+            "⚠️ Не удалось сохранить настройки. Попробуйте позже.", show_alert=True
+        )
+        return
+
     try:
         await callback.message.edit_text(
-            text,
+            _format_sglypa_settings_text(enabled, chance),
             reply_markup=get_sglypa_keyboard(enabled=enabled, chance=chance),
             parse_mode="HTML",
         )
@@ -271,6 +358,10 @@ async def handle_group_chat_learning(message: Message, bot: Bot) -> None:
     if not enabled:
         return
 
+    text = (message.text or message.caption or "").strip()
+    if text.startswith("/"):
+        return
+
     # 1. Сохраняем медиа чата для будущих мемов и демотиваторов
     try:
         if message.photo:
@@ -285,7 +376,6 @@ async def handle_group_chat_learning(message: Message, bot: Bot) -> None:
         logger.warning(f"[Sglypa] Не удалось сохранить медиа чата {chat_id}: {exc}")
 
     # 2. Обучаем цепь Маркова на тексте или подписи к медиа
-    text = (message.text or message.caption or "").strip()
     if text:
         try:
             await learn_message(chat_id, text)
