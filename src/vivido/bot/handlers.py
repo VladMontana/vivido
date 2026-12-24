@@ -25,7 +25,8 @@ async def on_startup():
         logger.info("Соединение с Redis успешно установлено.")
     except Exception as exc:
         logger.warning(
-            f"Предупреждение: не удалось подключиться к Redis на старте ({exc}). Убедитесь, что Redis запущен."
+            f"Предупреждение: не удалось подключиться к Redis на старте ({exc}). "
+            "Бот продолжит работу и будет автоматически переподключаться при восстановлении Redis."
         )
 
 
@@ -107,7 +108,14 @@ async def handle_quality_command(message: Message, bot: Bot):
         )
         return
 
-    quality_str = await redis_manager.get(f"chat_quality:{message.chat.id}")
+    try:
+        quality_str = await redis_manager.get(f"chat_quality:{message.chat.id}")
+    except Exception as exc:
+        logger.warning(f"Ошибка чтения качества чата {message.chat.id} из Redis: {exc}")
+        await message.answer(
+            "⚠️ Хранилище настроек временно недоступно (Redis не отвечает). Попробуйте через минуту."
+        )
+        return
     quality = int(quality_str) if quality_str and quality_str.isdigit() else 1080
 
     text = (

@@ -160,7 +160,14 @@ async def _send_random_meme(
 async def handle_say_command(message: Message, bot: Bot) -> None:
     if not await _require_group(message, bot):
         return
-    phrase = await generate_phrase(message.chat.id)
+    try:
+        phrase = await generate_phrase(message.chat.id)
+    except Exception as exc:
+        logger.warning(f"[Sglypa] Ошибка чтения памяти в /say (чат {message.chat.id}): {exc}")
+        await message.answer(
+            "⚠️ Память чата временно недоступна (Redis не отвечает). Попробуйте позже."
+        )
+        return
     if not phrase:
         await message.answer(
             "🧠 Память чата пока пустая — пообщайтесь немного, и я начну запоминать!"
@@ -173,7 +180,14 @@ async def handle_say_command(message: Message, bot: Bot) -> None:
 async def handle_meme_command(message: Message, bot: Bot) -> None:
     if not await _require_group(message, bot):
         return
-    sent = await _send_random_meme(message=message, bot=bot, chat_id=message.chat.id)
+    try:
+        sent = await _send_random_meme(message=message, bot=bot, chat_id=message.chat.id)
+    except Exception as exc:
+        logger.warning(f"[Sglypa] Ошибка получения мема в /meme (чат {message.chat.id}): {exc}")
+        await message.answer(
+            "⚠️ Не удалось получить мем из памяти чата (Redis временно недоступен). Попробуйте позже."
+        )
+        return
     if not sent:
         await message.answer(
             "🖼️ В этом чате пока нет сохранённых картинок, гифок или видео для мемов."
@@ -186,20 +200,27 @@ async def handle_dem_command(message: Message, command: CommandObject, bot: Bot)
         return
 
     chat_id = message.chat.id
-    photo_id: str | None = None
-    if message.reply_to_message and message.reply_to_message.photo:
-        photo_id = message.reply_to_message.photo[-1].file_id
-    else:
-        photo_id = await get_random_photo(chat_id)
+    try:
+        photo_id: str | None = None
+        if message.reply_to_message and message.reply_to_message.photo:
+            photo_id = message.reply_to_message.photo[-1].file_id
+        else:
+            photo_id = await get_random_photo(chat_id)
 
-    if not photo_id:
+        if not photo_id:
+            await message.answer(
+                "🖼️ Ответьте командой /dem на картинку или скиньте хотя бы одно фото в чат."
+            )
+            return
+
+        custom_text = (command.args or "").strip()
+        title = custom_text or await generate_phrase(chat_id) or "Без комментариев"
+    except Exception as exc:
+        logger.warning(f"[Sglypa] Ошибка чтения памяти в /dem (чат {chat_id}): {exc}")
         await message.answer(
-            "🖼️ Ответьте командой /dem на картинку или скиньте хотя бы одно фото в чат."
+            "⚠️ Память чата временно недоступна (Redis не отвечает). Попробуйте позже."
         )
         return
-
-    custom_text = (command.args or "").strip()
-    title = custom_text or await generate_phrase(chat_id) or "Без комментариев"
     try:
         await _send_demotivator_from_file_id(
             message=message,
