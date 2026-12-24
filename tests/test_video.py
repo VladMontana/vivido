@@ -8,10 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import yt_dlp
+from yt_dlp.utils import DownloadError
 
 from vivido.extractor.exceptions import MediaLimitError
 from vivido.extractor.video import _build_video_caption, extract_video_info
 
+SHORTS_URL = "https://www.youtube.com/shorts/abcdefghijk?si=test"
 VIDEO_URL = "https://www.tiktok.com/@user/video/7123456789012345678"
 BROKEN_ENTITY_RE = re.compile(r"&(?!(amp|lt|gt|quot|#x27);)")
 
@@ -94,6 +97,137 @@ def test_none_info_returns_none_without_download(monkeypatch, tmp_path):
     assert result is None
     mock_ydl.download.assert_not_called()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_lux_recovers_download_failure_and_normalizes_vertical_video(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUX_FALLBACK_ENABLED", "true")
+    captured_opts = {}
+
+    def failing_download(_urls):
+        Path(captured_opts["outtmpl"].replace("%(ext)s", "mp4.part")).write_bytes(b"partial")
+        raise DownloadError("unable to download video data: HTTP Error 503: Service Unavailable")
+
+    _patch_ydl(
+        monkeypatch,
+        {"duration": 12},
+        download_side_effect=failing_download,
+        captured_opts=captured_opts,
+    )
+    commands = []
+
+    def fake_run(cmd, **_kwargs):
+        commands.append(cmd)
+        if cmd[0] == "ffprobe":
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({
+                "format": {"duration": "12.5"},
+                "streams": [
+                    {
+                        "codec_type": "video", "codec_name": "h264",
+                        "width": 1080, "height": 1920, "pix_fmt": "yuv420p",
+                    },
+                    {"codec_type": "audio", "codec_name": "aac"},
+                ],
+            }), "")
+        Path(cmd[-1]).write_bytes(b"normalized")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def fake_lux(url, directory, max_height, max_bytes):
+        assert url == "https://www.youtube.com/watch?v=abcdefghijk"
+        assert max_height == 720 and max_bytes == 50 * 1024 * 1024
+        assert list(tmp_path.iterdir()) == [directory]
+        raw_video = directory / "video.mp4"
+        raw_video.write_bytes(b"lux-source")
+        return raw_video, "Lux <video>", True
+
+    monkeypatch.setattr("vivido.extractor.video.download_lux_video", fake_lux)
+    monkeypatch.setattr("vivido.extractor.video.shutil.which", lambda name: name)
+    monkeypatch.setattr("vivido.extractor.video.subprocess.run", fake_run)
+
+    result = extract_video_info(SHORTS_URL, max_height=720, temp_dir=str(tmp_path))
+
+    assert result is not None
+    assert result.duration == 12
+    assert "Lux &lt;video&gt;" in result.caption
+    assert (
+        "scale=720:720:force_original_aspect_ratio=increase:force_divisible_by=2"
+        in commands[1]
+    )
+    assert list(tmp_path.iterdir()) == [Path(result.file_path)]
+    assert Path(result.file_path).read_bytes() == b"normalized"
+
+
+@pytest.mark.parametrize(
+    ("enabled", "url", "error"),
+    [
+        ("false", SHORTS_URL, "unable to extract initial data"),
+        ("true", VIDEO_URL, "unable to extract initial data"),
+        ("true", SHORTS_URL, "Unable to extract video: Private video"),
+        ("true", SHORTS_URL, "HTTP Error 403: Forbidden"),
+    ],
+)
+def test_lux_skips_ineligible_failures(monkeypatch, tmp_path, enabled, url, error):
+    monkeypatch.setenv("LUX_FALLBACK_ENABLED", enabled)
+    ydl, _ = _patch_ydl(monkeypatch, info={})
+    ydl.extract_info.side_effect = DownloadError(error)
+    lux_download = MagicMock()
+    monkeypatch.setattr("vivido.extractor.video.download_lux_video", lux_download)
+
+    assert extract_video_info(url, temp_dir=str(tmp_path)) is None
+    lux_download.assert_not_called()
+
+
+def test_lux_is_not_called_after_success_or_duration_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUX_FALLBACK_ENABLED", "true")
+    lux_download = MagicMock()
+    monkeypatch.setattr("vivido.extractor.video.download_lux_video", lux_download)
+    captured_opts = {}
+    ydl, _ = _patch_ydl(
+        monkeypatch,
+        {"title": "Short", "duration": 10},
+        download_side_effect=lambda _urls: _write_source_mp4(captured_opts),
+        captured_opts=captured_opts,
+    )
+    _mock_ffprobe_ffmpeg(monkeypatch, [{"codec_type": "video", "codec_name": "h264"}])
+
+    assert extract_video_info(SHORTS_URL, temp_dir=str(tmp_path)) is not None
+    ydl.extract_info.return_value = {"duration": 601}
+    with pytest.raises(MediaLimitError):
+        extract_video_info(SHORTS_URL, temp_dir=str(tmp_path))
+    lux_download.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("quality", "portrait", "expected_format"),
+    [(720, True, "hd"), (1080, True, "full"), (1080, False, "full")],
+)
+def test_yt_dlp_sorts_by_short_side(monkeypatch, tmp_path, quality, portrait, expected_format):
+    real_youtube_dl = yt_dlp.YoutubeDL
+    _, options = _patch_ydl(monkeypatch, info=None)
+    extract_video_info(VIDEO_URL, max_height=quality, temp_dir=str(tmp_path))
+
+    formats = []
+    for format_id, short, long, codec in (
+        ("sd", 480, 854, "avc1.4d401f"),
+        ("hd", 720, 1280, "avc1.4d401f"),
+        ("full", 1080, 1920, "vp9"),
+        ("full-higher", 1440, 2560, "avc1.4d401f"),
+    ):
+        width, height = (short, long) if portrait else (long, short)
+        formats.append({
+            "format_id": format_id,
+            "url": f"https://example.invalid/{format_id}.mp4",
+            "ext": "mp4",
+            "width": width,
+            "height": height,
+            "vcodec": codec,
+            "acodec": "mp4a.40.2",
+        })
+
+    with real_youtube_dl(options) as ydl:
+        info = ydl.process_video_result(
+            {"id": "test", "title": "test", "formats": formats}, download=False
+        )
+    assert info["format_id"] == expected_format
 
 
 def test_vp9_opus_is_transcoded_to_h264_aac_faststart(monkeypatch, tmp_path):

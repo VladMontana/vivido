@@ -14,6 +14,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from vivido.celery_worker.celery_app import celery_app
 from vivido.core import clean_url, get_settings, get_source_button_text
+from vivido.core.constants import VIDEO_QUALITY_VERSION, is_current_cached_media
 from vivido.extractor import extract_media_info
 from vivido.extractor.exceptions import MediaExtractionError, MediaLimitError
 from vivido.logger import logger
@@ -85,6 +86,8 @@ def _send_cached_media(
 ) -> bool:
     """Отправляет ранее загруженное медиа по file_id из Redis-кэша."""
     cached_data = json.loads(cached)
+    if not is_current_cached_media(cached_data):
+        return False
     media_type = cached_data.get("media_type", "video")
 
     payload = {
@@ -247,18 +250,19 @@ def _save_file_id_to_cache(
 
         if file_id:
             r = get_sync_redis()
+            payload = {
+                "media_type": media.media_type,
+                "file_id": file_id,
+                "caption": media.caption,
+                "title": media.title,
+                "performer": media.performer,
+                "duration": media.duration,
+            }
+            if media.media_type == "video":
+                payload["video_quality_version"] = VIDEO_QUALITY_VERSION
             r.set(
                 cache_key,
-                json.dumps(
-                    {
-                        "media_type": media.media_type,
-                        "file_id": file_id,
-                        "caption": media.caption,
-                        "title": media.title,
-                        "performer": media.performer,
-                        "duration": media.duration,
-                    }
-                ),
+                json.dumps(payload),
                 ex=604800,
             )
             logger.info(

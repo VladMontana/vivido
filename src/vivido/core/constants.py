@@ -1,6 +1,8 @@
 import re
 import urllib.parse
 
+VIDEO_QUALITY_VERSION = 2
+
 URL_PATTERN: re.Pattern[str] = re.compile(
     r"https?://(?:www\.|m\.|vm\.|vt\.|on\.)?(?:music\.youtube\.com/watch\?v=[\w\-]+|youtube\.com/shorts/[\w\-]+|youtube\.com/post/[\w\-]+|youtube\.com/(?:channel|c|user)/[\w\.\-]+/community\?lb=[\w\-]+|youtu\.be/[\w\-]+|twitter\.com/\w+/status/\d+|x\.com/\w+/status/\d+|tiktok\.com/@[\w\.\-]+/video/\d+|tiktok\.com/t/[\w\-]+|tiktok\.com/[\w\-]+|(?:vm|vt)\.tiktok\.com/[\w\-]+|soundcloud\.com/[\w\.\-]+/[\w\.\-]+|on\.soundcloud\.com/[\w\-]+)\S*",
     re.IGNORECASE,
@@ -25,6 +27,13 @@ def clean_url(url: str) -> str:
             query = urllib.parse.urlencode({"lb": lb})
             return urllib.parse.urlunparse((parsed.scheme, netloc_lower, parsed.path, "", query, ""))
     return urllib.parse.urlunparse((parsed.scheme, netloc_lower, parsed.path, "", "", ""))
+
+
+def is_current_cached_media(data: dict) -> bool:
+    return (
+        data.get("media_type", "video") != "video"
+        or data.get("video_quality_version") == VIDEO_QUALITY_VERSION
+    )
 
 
 def get_source_button_text(url: str) -> str:

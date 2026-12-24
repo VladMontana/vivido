@@ -17,7 +17,9 @@ services:
       - vivido
 
   bot:
-    build: .
+    build:
+      context: .
+      target: app
     container_name: vivido_app
     restart: unless-stopped
     command: uv run vivido
@@ -32,7 +34,9 @@ services:
       - vivido
 
   worker:
-    build: .
+    build:
+      context: .
+      target: worker
     container_name: vivido_worker
     restart: unless-stopped
     command: uv run celery -A vivido.celery_worker.celery_app worker --loglevel=info --concurrency=4

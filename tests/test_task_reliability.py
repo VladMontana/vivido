@@ -8,6 +8,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import SecretStr
 
 from vivido.celery_worker import tasks
+from vivido.core.constants import VIDEO_QUALITY_VERSION
 from vivido.extractor.exceptions import MediaLimitError
 from vivido.schemas import MediaResult
 
@@ -406,6 +407,7 @@ def test_double_check_cache_after_lock_sends_cached_without_extract(monkeypatch,
         "media_type": "video",
         "file_id": "cached_vid_file_id",
         "caption": "cached caption",
+        "video_quality_version": VIDEO_QUALITY_VERSION,
     }
     redis_mock = _make_redis_mock(
         lock_acquired=True,
@@ -444,6 +446,15 @@ def test_double_check_cache_after_lock_sends_cached_without_extract(monkeypatch,
     eval_call = redis_mock.eval.call_args
     assert eval_call.args[1] == 1
     assert eval_call.args[2].endswith(":lock")
+
+
+def test_cache_does_not_send_video_from_previous_quality_policy(monkeypatch):
+    mock_post = MagicMock()
+    monkeypatch.setattr(tasks.requests, "post", mock_post)
+    cached = json.dumps({"media_type": "video", "file_id": "old_video"})
+
+    assert not tasks._send_cached_media(cached, 77, 88, "token", "{}")
+    mock_post.assert_not_called()
 
 
 def test_file_larger_than_50mb_not_sent(monkeypatch, tmp_path, base_setup):

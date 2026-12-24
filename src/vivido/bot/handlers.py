@@ -10,6 +10,7 @@ from vivido.bot.sglypa_handlers import sglypa_router
 from vivido.celery_worker import process_media_url
 from vivido.connector import redis_manager
 from vivido.core import URL_PATTERN, clean_url
+from vivido.core.constants import is_current_cached_media
 from vivido.keyboards import get_add_to_group_keyboard, get_quality_keyboard, get_source_keyboard
 from vivido.logger import logger
 from vivido.middlewares import ThrottlingMiddleware
@@ -121,7 +122,7 @@ async def handle_quality_command(message: Message, bot: Bot):
     text = (
         "⚙️ <b>Настройка качества видео для этой группы:</b>\n\n"
         f"Текущий выбор: <b>{quality}p</b>\n\n"
-        "• <b>1080p (Full HD)</b> — максимальная четкость (по умолчанию).\n"
+        "• <b>1080p (Full HD)</b> — до 1080 px по короткой стороне (по умолчанию).\n"
         "• <b>720p (Быстрее)</b> — меньший размер и быстрая загрузка.\n\n"
         "<i>Выберите нужное качество кнопкой ниже:</i>"
     )
@@ -227,8 +228,8 @@ async def handle_media_links(message: Message, bot: Bot):
     try:
         clean_key = f"cache:{quality}:{clean_url(raw_url)}"
         cached_data = await redis_manager.get(clean_key)
-        if cached_data:
-            data = json.loads(cached_data)
+        data = json.loads(cached_data) if cached_data else None
+        if data and is_current_cached_media(data):
             media_type = data.get("media_type", "video")
             logger.info(
                 f"Найден кэш ({media_type}) для {raw_url}, мгновенная отправка по file_id..."
