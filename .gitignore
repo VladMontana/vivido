@@ -48,3 +48,6 @@ temp/
 *.jpeg
 *.png
 
+# MCP
+ssh-mcp-config.json
+

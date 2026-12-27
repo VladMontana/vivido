@@ -1,9 +1,14 @@
-FROM python:3.13-slim
+FROM golang:1.24-alpine AS lux-builder
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOBIN=/out go install github.com/iawia002/lux@dd00f6d258d80b6684a0b9402d7124e5c18ef42f
 
-# Установка системных зависимостей (ffmpeg необходим для yt-dlp)
+FROM python:3.13-slim AS app
+
+# Установка системных зависимостей (ffmpeg для yt-dlp, шрифты для демотиваторов)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     curl \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 # Установка uv
@@ -29,3 +34,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
+
+FROM app AS worker
+COPY --from=lux-builder /out/lux /usr/local/bin/lux
