@@ -10,11 +10,11 @@ import uuid
 
 import redis
 import requests
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 
 from vivido.celery_worker.celery_app import celery_app
-from vivido.core import clean_url, get_settings, get_source_button_text
-from vivido.core.constants import VIDEO_QUALITY_VERSION, is_current_cached_media
+from vivido.core import get_settings, get_source_button_text
+from vivido.core.constants import VIDEO_QUALITY_VERSION, is_current_cached_media, media_cache_keys
 from vivido.extractor import extract_media_info
 from vivido.extractor.exceptions import MediaExtractionError, MediaLimitError
 from vivido.logger import logger
@@ -23,6 +23,8 @@ settings = get_settings()
 _redis_client: redis.Redis | None = None
 
 MAX_TELEGRAM_FILE_SIZE = 50 * 1024 * 1024
+_MEDIA_LOCK_TTL_SECONDS = 360
+_MEDIA_LOCK_WAIT_SECONDS = _MEDIA_LOCK_TTL_SECONDS + 15
 _LOCK_RELEASE_SCRIPT = (
     "if redis.call('get', KEYS[1]) == ARGV[1] "
     "then return redis.call('del', KEYS[1]) else return 0 end"
@@ -291,9 +293,16 @@ def _get_retry_delay(attempt: int, status_code: int, response_json: dict) -> flo
     soft_time_limit=240,
     time_limit=300,
     ignore_result=True,
+    max_retries=48,
 )
 def process_media_url(
-    self, chat_id: int, reply_to_message_id: int, url: str, quality: int = 1080
+    self,
+    chat_id: int,
+    reply_to_message_id: int,
+    url: str,
+    quality: int = 1080,
+    *,
+    lock_wait_deadline: float | None = None,
 ) -> bool:
     """
     Celery-задача для обработки ссылки на медиа (видео, фото, аудио) и отправки в Telegram.
@@ -304,9 +313,9 @@ def process_media_url(
         f"[Task {task_id}] Начинаем обработку ссылки (качество {quality}p) для чата {chat_id}"
     )
 
-    task_temp_dir = tempfile.mkdtemp(prefix="vivido_task_")
-    normalized_url = clean_url(url)
-    cache_key = f"app:cache:{quality}:{normalized_url}"
+    task_temp_dir: str | None = None
+    cache_keys = tuple(f"app:{key}" for key in media_cache_keys(url, quality))
+    cache_key = cache_keys[0]
     lock_key = f"{cache_key}:lock"
     lock_token = uuid.uuid4().hex
 
@@ -338,37 +347,59 @@ def process_media_url(
         # 1. Проверяем кэш Redis (быстрая отдача без лока)
         if r is not None:
             try:
-                cached = r.get(cache_key)
-                if cached and _send_cached_media(
-                    cached, chat_id, reply_to_message_id, bot_token, reply_markup_json
-                ):
-                    logger.info(
-                        f"[Task {task_id}] Медиа отправлено мгновенно из кэша Redis!"
-                    )
-                    return True
+                for key in cache_keys:
+                    cached = r.get(key)
+                    if cached and _send_cached_media(
+                        cached, chat_id, reply_to_message_id, bot_token, reply_markup_json
+                    ):
+                        logger.info(
+                            f"[Task {task_id}] Медиа отправлено мгновенно из кэша Redis!"
+                        )
+                        return True
             except Exception as cache_err:
                 logger.warning(
                     f"[Task {task_id}] Ошибка чтения кэша Redis: {_redact_sensitive(str(cache_err))}"
                 )
 
-        # 2. Захват Redis-лока от параллельных дублей скачивания
+        if lock_wait_deadline is not None and (
+            time.time() >= lock_wait_deadline or self.request.retries >= self.max_retries
+        ):
+            logger.warning(f"[Task {task_id}] Истекло время ожидания загрузки медиа")
+            _notify_user(
+                chat_id,
+                reply_to_message_id,
+                "⏱ Не удалось дождаться загрузки медиа. Попробуйте отправить ссылку ещё раз.",
+                bot_token,
+            )
+            return False
+
+        # При недоступном Redis новый запрос может продолжить работу, но ожидающий
+        # не начинает параллельное скачивание, пока не проверит блокировку.
+        acquired = lock_wait_deadline is None
         if r is not None:
             try:
-                acquired = bool(r.set(lock_key, lock_token, nx=True, ex=360))
+                acquired = bool(r.set(lock_key, lock_token, nx=True, ex=_MEDIA_LOCK_TTL_SECONDS))
                 lock_acquired = acquired
             except Exception as lock_err:
                 logger.warning(
-                    f"[Task {task_id}] Не удалось получить Redis-лок (продолжаем без него): {_redact_sensitive(str(lock_err))}"
+                    f"[Task {task_id}] Не удалось получить Redis-лок: {_redact_sensitive(str(lock_err))}"
                 )
-                acquired = True
-                lock_acquired = False
 
-            if not acquired:
-                logger.info(
-                    f"[Task {task_id}] Эта ссылка уже скачивается другой задачей, дубль пропущен"
-                )
-                return False
+        if not acquired:
+            now = time.time()
+            deadline = (
+                lock_wait_deadline
+                if lock_wait_deadline is not None
+                else now + _MEDIA_LOCK_WAIT_SECONDS
+            )
+            delay = min(10, 2 ** min(self.request.retries + 1, 4)) + random.uniform(0, 0.5)
+            logger.info(f"[Task {task_id}] Ожидаем результат другой загрузки, задача отложена")
+            raise self.retry(
+                kwargs={**(self.request.kwargs or {}), "lock_wait_deadline": deadline},
+                countdown=min(delay, max(0, deadline - now)),
+            )
 
+        if lock_acquired and r is not None:
             # 2b. Double-check кэша после захвата лока
             try:
                 cached = r.get(cache_key)
@@ -385,6 +416,7 @@ def process_media_url(
                 )
 
         # 3. Скачиваем медиа во временную папку задачи
+        task_temp_dir = tempfile.mkdtemp(prefix="vivido_task_")
         media = extract_media_info(url, max_height=quality, temp_dir=task_temp_dir)
 
         if media is None:
@@ -525,6 +557,9 @@ def process_media_url(
 
         return False
 
+    except Retry:
+        raise
+
     except SoftTimeLimitExceeded as exc:
         logger.warning(
             f"[Task {task_id}] Задача остановлена по soft time limit: {_redact_sensitive(str(exc))}"
@@ -602,12 +637,13 @@ def process_media_url(
                         f"Не удалось удалить временный файл: {_redact_sensitive(str(e))}"
                     )
 
-        try:
-            shutil.rmtree(task_temp_dir, ignore_errors=True)
-        except Exception as e:
-            logger.warning(
-                f"Не удалось удалить временную папку задачи: {_redact_sensitive(str(e))}"
-            )
+        if task_temp_dir is not None:
+            try:
+                shutil.rmtree(task_temp_dir, ignore_errors=True)
+            except Exception as e:
+                logger.warning(
+                    f"Не удалось удалить временную папку задачи: {_redact_sensitive(str(e))}"
+                )
 
         if lock_acquired and r is not None:
             try:

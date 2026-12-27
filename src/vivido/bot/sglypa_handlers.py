@@ -6,6 +6,7 @@ from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
+from vivido.core import get_settings
 from vivido.keyboards import (
     get_add_to_group_keyboard,
     get_sglypa_clear_confirm_keyboard,
@@ -19,26 +20,77 @@ from vivido.sglypa import (
     get_random_media,
     get_random_photo,
     get_sglypa_settings,
+    is_sglypa_globally_enabled,
     learn_message,
     save_chat_media,
     set_sglypa_chance,
     set_sglypa_enabled,
+    set_sglypa_globally_enabled,
 )
 
 sglypa_router = Router(name="sglypa")
+settings = get_settings()
 
 _VALID_CHANCES = {"0", "5", "10", "20", "30"}
+_BETA_UNAVAILABLE = "Сглыпа сейчас недоступна в этой группе."
 
 
-async def _require_group(message: Message, bot: Bot) -> bool:
+async def _sglypa_available(chat_id: int) -> bool:
+    if chat_id not in settings.sglypa_beta_chat_ids:
+        return False
+    try:
+        return await is_sglypa_globally_enabled()
+    except Exception as exc:
+        logger.warning(f"[Sglypa] Не удалось проверить доступность беты: {exc}")
+        return False
+
+
+async def _require_sglypa_group(message: Message, bot: Bot) -> bool:
     if message.chat.type in ("group", "supergroup"):
-        return True
+        if await _sglypa_available(message.chat.id):
+            return True
+        await message.answer(_BETA_UNAVAILABLE)
+        return False
     bot_info = await bot.get_me()
     await message.answer(
         "🔒 Эта команда работает только в группах. Добавьте бота в группу:",
         reply_markup=get_add_to_group_keyboard(bot_info.username),
     )
     return False
+
+
+@sglypa_router.message(Command("sglypa_admin"), F.chat.type == "private")
+async def handle_sglypa_admin(message: Message, command: CommandObject) -> None:
+    if message.chat.type != "private":
+        return
+    if not message.from_user or message.from_user.id not in settings.bot_admin_ids:
+        await message.answer("Эта команда доступна только администраторам бота.")
+        return
+
+    action = (command.args or "").strip().lower() or "status"
+    if action not in ("status", "on", "off"):
+        await message.answer("Используйте /sglypa_admin, /sglypa_admin on или /sglypa_admin off.")
+        return
+
+    try:
+        if action == "status":
+            enabled = await is_sglypa_globally_enabled()
+        else:
+            enabled = action == "on"
+            if not await set_sglypa_globally_enabled(enabled):
+                raise RuntimeError("Redis не подтвердил запись состояния")
+    except Exception as exc:
+        logger.warning(f"[Sglypa] Ошибка настройки беты: {exc}")
+        await message.answer("Не удалось получить или сохранить состояние Сглыпы. Попробуйте позже.")
+        return
+
+    status = "включена для бета-групп" if enabled else "выключена для всех групп"
+    await message.answer(
+        f"Сглыпа {status}.\n"
+        f"Групп в списке беты: {len(settings.sglypa_beta_chat_ids)}.\n\n"
+        "/sglypa_admin on — включить\n"
+        "/sglypa_admin off — выключить"
+    )
 
 
 async def _is_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
@@ -158,7 +210,7 @@ async def _send_random_meme(
 
 @sglypa_router.message(Command("say"))
 async def handle_say_command(message: Message, bot: Bot) -> None:
-    if not await _require_group(message, bot):
+    if not await _require_sglypa_group(message, bot):
         return
     try:
         phrase = await generate_phrase(message.chat.id)
@@ -178,7 +230,7 @@ async def handle_say_command(message: Message, bot: Bot) -> None:
 
 @sglypa_router.message(Command("meme"))
 async def handle_meme_command(message: Message, bot: Bot) -> None:
-    if not await _require_group(message, bot):
+    if not await _require_sglypa_group(message, bot):
         return
     try:
         sent = await _send_random_meme(message=message, bot=bot, chat_id=message.chat.id)
@@ -196,7 +248,7 @@ async def handle_meme_command(message: Message, bot: Bot) -> None:
 
 @sglypa_router.message(Command("dem"))
 async def handle_dem_command(message: Message, command: CommandObject, bot: Bot) -> None:
-    if not await _require_group(message, bot):
+    if not await _require_sglypa_group(message, bot):
         return
 
     chat_id = message.chat.id
@@ -236,7 +288,7 @@ async def handle_dem_command(message: Message, command: CommandObject, bot: Bot)
 
 @sglypa_router.message(Command("sglypa"))
 async def handle_sglypa_command(message: Message, bot: Bot) -> None:
-    if not await _require_group(message, bot):
+    if not await _require_sglypa_group(message, bot):
         return
 
     user_id = message.from_user.id if message.from_user else 0
@@ -268,6 +320,9 @@ async def handle_sglypa_callback(callback: CallbackQuery, bot: Bot) -> None:
         return
 
     chat_id = callback.message.chat.id
+    if not await _sglypa_available(chat_id):
+        await callback.answer(_BETA_UNAVAILABLE, show_alert=True)
+        return
     if not await _is_admin(bot, chat_id, callback.from_user.id):
         await callback.answer(
             "⚠️ Только администраторы чата могут менять настройки Сглыпы!",
@@ -370,6 +425,8 @@ async def handle_group_chat_learning(message: Message, bot: Bot) -> None:
         return
 
     chat_id = message.chat.id
+    if not await _sglypa_available(chat_id):
+        return
     try:
         enabled, chance = await get_sglypa_settings(chat_id)
     except Exception as exc:

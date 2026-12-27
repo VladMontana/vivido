@@ -1,14 +1,16 @@
 import json
 import os
+import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 import requests
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from pydantic import SecretStr
 
 from vivido.celery_worker import tasks
-from vivido.core.constants import VIDEO_QUALITY_VERSION
+from vivido.core.constants import VIDEO_QUALITY_VERSION, media_cache_keys
 from vivido.extractor.exceptions import MediaLimitError
 from vivido.schemas import MediaResult
 
@@ -376,7 +378,7 @@ def test_media_limit_error_sends_user_message_and_cleans_temp(monkeypatch, base_
     base_setup["retry"].assert_not_called()
 
 
-def test_redis_lock_skips_duplicate_without_downloading_or_releasing(monkeypatch, base_setup):
+def test_redis_lock_defers_duplicate_without_downloading_or_releasing(monkeypatch, base_setup):
     busy_redis = _make_redis_mock(lock_acquired=False)
     monkeypatch.setattr(tasks, "get_sync_redis", lambda: busy_redis)
 
@@ -390,16 +392,135 @@ def test_redis_lock_skips_duplicate_without_downloading_or_releasing(monkeypatch
         return_value=_make_response(ok=True, status_code=200, payload={"ok": True})
     )
     monkeypatch.setattr(tasks.requests, "post", mock_post)
+    base_setup["retry"].side_effect = Retry()
 
-    result = tasks.process_media_url(
-        chat_id=77, reply_to_message_id=88, url="https://youtube.com/shorts/dup"
-    )
+    with pytest.raises(Retry):
+        tasks.process_media_url(
+            chat_id=77, reply_to_message_id=88, url="https://youtube.com/shorts/abcdefghijk"
+        )
 
-    assert result is False
+    retry_args = base_setup["retry"].call_args.kwargs
+    assert 0 < retry_args["countdown"] <= 3
+    assert retry_args["kwargs"]["chat_id"] == 77
+    assert retry_args["kwargs"]["reply_to_message_id"] == 88
+    assert retry_args["kwargs"]["lock_wait_deadline"] > time.time()
+    assert base_setup["sleeps"] == []
     assert extract_calls == []
     assert mock_post.call_args_list == []
     busy_redis.eval.assert_not_called()
     busy_redis.delete.assert_not_called()
+
+
+def test_one_download_sends_separate_replies_to_three_groups(monkeypatch, base_setup):
+    stored = {}
+    redis_mock = base_setup["redis"]
+    redis_mock.get.side_effect = stored.get
+
+    def set_key(key, value, *, nx=False, **_kwargs):
+        if nx and key in stored:
+            return None
+        stored[key] = value
+        return True
+
+    def release_key(_script, _count, key, token):
+        assert stored.pop(key) == token
+
+    redis_mock.set.side_effect = set_key
+    redis_mock.eval.side_effect = release_key
+    base_setup["retry"].side_effect = Retry()
+    downloaded = []
+    waiting = []
+    published = MagicMock(return_value=_make_response(
+        payload={"ok": True, "result": {"video": {"file_id": "shared-file-id"}}}
+    ))
+    monkeypatch.setattr(tasks.requests, "post", published)
+
+    shorts_url = "https://youtube.com/shorts/abcdefghijk?si=first"
+    short_url = "https://youtu.be/abcdefghijk?si=second"
+
+    def fake_extract(url, max_height, temp_dir):
+        downloaded.append((url, max_height))
+        assert len(downloaded) == 1
+        for chat_id, message_id, alias in (
+            (2, 22, short_url),
+            (3, 33, "https://www.youtube.com/shorts/abcdefghijk"),
+        ):
+            with pytest.raises(Retry):
+                tasks.process_media_url(
+                    chat_id=chat_id, reply_to_message_id=message_id, url=alias, quality=720
+                )
+            waiting.append(base_setup["retry"].call_args.kwargs["kwargs"])
+        assert _calls_to(published, "sendVideo") == []
+        video = Path(temp_dir) / "short.mp4"
+        video.write_bytes(b"video")
+        return MediaResult(media_type="video", file_path=str(video))
+
+    monkeypatch.setattr(tasks, "extract_media_info", fake_extract)
+    assert media_cache_keys(shorts_url, 1080)[0] != media_cache_keys(short_url, 720)[0]
+    assert tasks.process_media_url(chat_id=1, reply_to_message_id=11, url=shorts_url, quality=720)
+    for request in waiting:
+        assert tasks.process_media_url(**request)
+
+    sent = [call.kwargs["data"] for call in _calls_to(published, "sendVideo")]
+    assert [(int(data["chat_id"]), int(data["reply_to_message_id"])) for data in sent] == [
+        (1, 11), (2, 22), (3, 33),
+    ]
+    assert all(data["video"] == "shared-file-id" for data in sent[1:])
+    assert _calls_to(published, "sendMessage") == []
+    assert downloaded == [(shorts_url, 720)]
+    redis_mock.eval.assert_called_once()
+
+
+def test_waiting_request_notifies_its_chat_after_deadline(monkeypatch, base_setup):
+    extract = MagicMock()
+    notify = MagicMock()
+    monkeypatch.setattr(tasks, "extract_media_info", extract)
+    monkeypatch.setattr(tasks, "_notify_user", notify)
+
+    assert not tasks.process_media_url(
+        chat_id=77,
+        reply_to_message_id=88,
+        url="https://youtu.be/abcdefghijk",
+        lock_wait_deadline=time.time() - 1,
+    )
+
+    notify.assert_called_once()
+    assert notify.call_args.args[:2] == (77, 88)
+    assert "Не удалось дождаться" in notify.call_args.args[2]
+    extract.assert_not_called()
+    base_setup["retry"].assert_not_called()
+    base_setup["redis"].set.assert_not_called()
+
+
+def test_waiting_request_downloads_when_previous_owner_released_lock_without_cache(
+    monkeypatch, base_setup
+):
+    def fake_extract(url, max_height, temp_dir):
+        video = Path(temp_dir) / "short.mp4"
+        video.write_bytes(b"video")
+        return MediaResult(media_type="video", file_path=str(video))
+
+    extract = MagicMock(side_effect=fake_extract)
+    monkeypatch.setattr(tasks, "extract_media_info", extract)
+    post = MagicMock(return_value=_make_response(
+        payload={"ok": True, "result": {"video": {"file_id": "recovered-file"}}}
+    ))
+    monkeypatch.setattr(tasks.requests, "post", post)
+
+    assert tasks.process_media_url(
+        chat_id=77,
+        reply_to_message_id=88,
+        url="https://youtu.be/abcdefghijk",
+        lock_wait_deadline=time.time() + 30,
+    )
+
+    extract.assert_called_once()
+    send = _calls_to(post, "sendVideo")
+    assert len(send) == 1
+    assert int(send[0].kwargs["data"]["chat_id"]) == 77
+    assert int(send[0].kwargs["data"]["reply_to_message_id"]) == 88
+    base_setup["retry"].assert_not_called()
+    base_setup["redis"].eval.assert_called_once()
 
 
 def test_double_check_cache_after_lock_sends_cached_without_extract(monkeypatch, base_setup):

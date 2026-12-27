@@ -7,6 +7,7 @@ MAX_MEDIA_ITEMS = 300
 MAX_PHOTO_ITEMS = 150
 DEFAULT_CHANCE = 10
 MEMORY_TTL_SECONDS = 30 * 24 * 60 * 60
+_GLOBAL_ENABLED_KEY = "sglypa:global_enabled"
 
 
 async def save_chat_media(chat_id: int, media_type: str, file_id: str) -> None:
@@ -49,6 +50,14 @@ async def get_sglypa_settings(chat_id: int) -> tuple[bool, int]:
     chance = int(chance_raw) if chance_raw and chance_raw.isdigit() else DEFAULT_CHANCE
     chance = max(0, min(100, chance))
     return enabled, chance
+
+
+async def is_sglypa_globally_enabled() -> bool:
+    return await redis_manager.get(_GLOBAL_ENABLED_KEY) == "1"
+
+
+async def set_sglypa_globally_enabled(enabled: bool) -> bool:
+    return await redis_manager.set(_GLOBAL_ENABLED_KEY, "1" if enabled else "0")
 
 
 async def set_sglypa_enabled(chat_id: int, enabled: bool) -> None:

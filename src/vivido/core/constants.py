@@ -29,6 +29,33 @@ def clean_url(url: str) -> str:
     return urllib.parse.urlunparse((parsed.scheme, netloc_lower, parsed.path, "", "", ""))
 
 
+def youtube_video_id(url: str) -> str | None:
+    """Возвращает ID одиночного видео из Shorts или короткой ссылки YouTube."""
+    try:
+        parsed = urllib.parse.urlparse(url if "://" in url else f"https://{url}")
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    if parsed.hostname in ("youtu.be", "www.youtu.be"):
+        pattern = r"/([\w-]{11})/?"
+    elif parsed.hostname in ("youtube.com", "www.youtube.com", "m.youtube.com"):
+        pattern = r"/shorts/([\w-]{11})/?"
+    else:
+        return None
+    match = re.fullmatch(pattern, parsed.path, flags=re.ASCII)
+    return match[1] if match else None
+
+
+def media_cache_keys(url: str, quality: int) -> tuple[str, ...]:
+    """Первый ключ общий для записи и блокировки, второй — для старых записей."""
+    legacy_key = f"cache:{quality}:{clean_url(url)}"
+    video_id = youtube_video_id(url)
+    if video_id:
+        return f"cache:{quality}:youtube:{video_id}", legacy_key
+    return (legacy_key,)
+
+
 def is_current_cached_media(data: dict) -> bool:
     return (
         data.get("media_type", "video") != "video"

@@ -4,30 +4,8 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from urllib.parse import urlparse
 
 from vivido.logger import logger
-
-
-def lux_youtube_url(url: str) -> str | None:
-    """Ограничивает резерв одиночными видео из поддерживаемых ботом ссылок."""
-    try:
-        parsed = urlparse(url if "://" in url else f"https://{url}")
-    except ValueError:
-        return None
-    if parsed.scheme not in ("http", "https"):
-        return None
-    if parsed.hostname in ("youtu.be", "www.youtu.be"):
-        pattern = r"/([\w-]{11})/?"
-    elif parsed.hostname in ("youtube.com", "www.youtube.com", "m.youtube.com"):
-        pattern = r"/shorts/([\w-]{11})/?"
-    else:
-        return None
-
-    match = re.fullmatch(pattern, parsed.path, flags=re.ASCII)
-    if match:
-        return f"https://www.youtube.com/watch?v={match[1]}"
-    return None
 
 
 def download_lux_video(

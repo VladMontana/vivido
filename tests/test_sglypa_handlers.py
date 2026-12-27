@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
+from aiogram.filters import CommandObject
 from aiogram.types import CallbackQuery, Message
 
 from vivido.bot import sglypa_handlers
@@ -73,7 +74,14 @@ def make_callback(
 
 @pytest.fixture
 def deps(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    monkeypatch.setattr(
+        sglypa_handlers,
+        "settings",
+        SimpleNamespace(bot_admin_ids={555}, sglypa_beta_chat_ids={-100123}),
+    )
     mocks = SimpleNamespace(
+        is_sglypa_globally_enabled=AsyncMock(return_value=True),
+        set_sglypa_globally_enabled=AsyncMock(return_value=True),
         get_sglypa_settings=AsyncMock(return_value=(False, 10)),
         set_sglypa_enabled=AsyncMock(return_value=None),
         set_sglypa_chance=AsyncMock(return_value=None),
@@ -87,6 +95,77 @@ def deps(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     for name, mock in vars(mocks).items():
         monkeypatch.setattr(sglypa_handlers, name, mock)
     return mocks
+
+
+@pytest.mark.parametrize(("action", "enabled"), [("on", True), ("off", False)])
+async def test_bot_admin_changes_global_beta_state_in_private_chat(deps, action, enabled):
+    message = make_message(chat_type="private")
+    await sglypa_handlers.handle_sglypa_admin(
+        message, CommandObject(prefix="/", command="sglypa_admin", args=action)
+    )
+    deps.set_sglypa_globally_enabled.assert_awaited_once_with(enabled)
+    assert ("включена для бета-групп" if enabled else "выключена для всех групп") in (
+        message.answer.call_args.args[0]
+    )
+
+
+@pytest.mark.parametrize(("chat_type", "user_id"), [("group", 555), ("private", 666)])
+async def test_global_switch_rejects_group_and_unauthorized_user(deps, chat_type, user_id):
+    message = make_message(chat_type=chat_type, user_id=user_id)
+    await sglypa_handlers.handle_sglypa_admin(
+        message, CommandObject(prefix="/", command="sglypa_admin", args="on")
+    )
+    deps.set_sglypa_globally_enabled.assert_not_called()
+    deps.is_sglypa_globally_enabled.assert_not_called()
+
+
+async def test_global_admin_does_not_confirm_a_failed_redis_write(deps):
+    deps.set_sglypa_globally_enabled.return_value = False
+    message = make_message(chat_type="private")
+    await sglypa_handlers.handle_sglypa_admin(
+        message, CommandObject(prefix="/", command="sglypa_admin", args="off")
+    )
+    assert "Не удалось" in message.answer.call_args.args[0]
+
+
+@pytest.mark.parametrize("global_status", [False, ConnectionError("Redis unavailable")])
+async def test_global_pause_blocks_group_commands_callbacks_and_learning(deps, global_status):
+    if isinstance(global_status, Exception):
+        deps.is_sglypa_globally_enabled.side_effect = global_status
+    else:
+        deps.is_sglypa_globally_enabled.return_value = global_status
+    message = make_message()
+    bot = make_bot()
+    callback = make_callback("sglypa:toggle")
+    await sglypa_handlers.handle_sglypa_command(message, bot)
+    await sglypa_handlers.handle_say_command(message, bot)
+    await sglypa_handlers.handle_meme_command(message, bot)
+    await sglypa_handlers.handle_dem_command(message, CommandObject(prefix="/", command="dem"), bot)
+    await sglypa_handlers.handle_sglypa_callback(callback, bot)
+    await sglypa_handlers.handle_group_chat_learning(message, bot)
+
+    assert message.answer.await_count == 4
+    assert all("недоступна" in call.args[0] for call in message.answer.await_args_list)
+    callback.answer.assert_awaited_once()
+    deps.get_sglypa_settings.assert_not_called()
+    deps.set_sglypa_enabled.assert_not_called()
+    deps.generate_phrase.assert_not_called()
+    deps.get_random_media.assert_not_called()
+    deps.get_random_photo.assert_not_called()
+    deps.learn_message.assert_not_called()
+    deps.save_chat_media.assert_not_called()
+
+
+async def test_group_outside_beta_cannot_use_sglypa_even_when_globally_enabled(deps):
+    bot = make_bot()
+    message = make_message(chat_id=-100456)
+    await sglypa_handlers.handle_say_command(message, bot)
+    await sglypa_handlers.handle_group_chat_learning(message, bot)
+
+    assert "недоступна" in message.answer.call_args.args[0]
+    deps.is_sglypa_globally_enabled.assert_not_called()
+    deps.generate_phrase.assert_not_called()
+    deps.learn_message.assert_not_called()
 
 
 async def test_sglypa_command_non_admin_not_shown(deps: SimpleNamespace) -> None:

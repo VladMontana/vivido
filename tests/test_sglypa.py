@@ -15,10 +15,12 @@ from vivido.sglypa import (
     get_random_media,
     get_random_photo,
     get_sglypa_settings,
+    is_sglypa_globally_enabled,
     learn_message,
     save_chat_media,
     set_sglypa_chance,
     set_sglypa_enabled,
+    set_sglypa_globally_enabled,
     tokenize_text,
 )
 from vivido.sglypa import markov as markov_mod
@@ -157,6 +159,24 @@ async def test_storage_media_and_settings(monkeypatch: pytest.MonkeyPatch) -> No
     media = await get_random_media(42)
     assert media is not None
     assert media["file_id"] in {"photo_123", "video_456"}
+
+
+@pytest.mark.asyncio
+async def test_global_switch_defaults_off_and_preserves_chat_settings(monkeypatch):
+    fake_redis = FakeRedisManager()
+    monkeypatch.setattr(storage_mod, "redis_manager", fake_redis)
+    assert not await is_sglypa_globally_enabled()
+
+    await set_sglypa_enabled(42, True)
+    await set_sglypa_chance(42, 20)
+    await save_chat_media(42, "photo", "p1")
+    assert await set_sglypa_globally_enabled(True)
+    assert await is_sglypa_globally_enabled()
+    assert await set_sglypa_globally_enabled(False)
+    assert not await is_sglypa_globally_enabled()
+    assert await get_sglypa_settings(42) == (True, 20)
+    assert await get_random_photo(42) == "p1"
+    assert "sglypa:global_enabled" not in fake_redis.ttls
 
 
 @pytest.mark.asyncio

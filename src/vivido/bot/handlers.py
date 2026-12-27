@@ -9,8 +9,8 @@ from aiogram.types import CallbackQuery, Message
 from vivido.bot.sglypa_handlers import sglypa_router
 from vivido.celery_worker import process_media_url
 from vivido.connector import redis_manager
-from vivido.core import URL_PATTERN, clean_url
-from vivido.core.constants import is_current_cached_media
+from vivido.core import URL_PATTERN
+from vivido.core.constants import is_current_cached_media, media_cache_keys
 from vivido.keyboards import get_add_to_group_keyboard, get_quality_keyboard, get_source_keyboard
 from vivido.logger import logger
 from vivido.middlewares import ThrottlingMiddleware
@@ -46,10 +46,10 @@ async def handle_start(message: Message, bot: Bot):
         bot_info = await bot.get_me()
         welcome_text = (
             "👋 <b>Привет!</b>\n\n"
-            "🔒 Этот бот работает <b>только в группах</b>.\n"
+            "🔒 Скачивание по ссылкам работает <b>только в группах</b>.\n"
             "Добавьте меня в вашу группу, чтобы автоматически скачивать видео и музыку из <b>YouTube</b>, <b>YouTube Music</b>, <b>SoundCloud</b>, <b>TikTok</b> и <b>X (Twitter)</b>!\n\n"
             "🔐 <b>Важно для работы в группе:</b> чтобы бот видел ссылки и сообщения в группе, сделайте его <b>администратором группы</b> или отключите Privacy Mode в @BotFather (<code>/setprivacy</code> → <code>Disable</code>) и затем удалите и заново добавьте бота в группу. Иначе Telegram не присылает боту обычные сообщения.\n\n"
-            "🤡 Режим Сглыпы (мемы и фразы) по умолчанию выключен и включается администратором группы командой /sglypa."
+            "🤡 Сглыпа (мемы и фразы) доступна только в бета-группах. Настройки группы — /sglypa."
         )
         await message.answer(
             welcome_text,
@@ -63,7 +63,7 @@ async def handle_start(message: Message, bot: Bot):
         "Отправляйте ссылки на YouTube, YouTube Music, SoundCloud, TikTok и X (Twitter)!\n\n"
         "🔐 <b>Важно для работы:</b> если я уже <b>администратор группы</b>, всё будет работать. Если нет — из-за Privacy Mode я могу не видеть обычные ссылки: сделайте меня <b>администратором группы</b> или отключите Privacy Mode в @BotFather (<code>/setprivacy</code> → <code>Disable</code>) и затем удалите и заново добавьте бота в группу.\n\n"
         "⚙️ Настройка качества: /quality (для администраторов)\n"
-        "🤡 /sglypa — настройка режима мемов Сглыпы администратором группы (по умолчанию выключен).",
+        "🤡 /sglypa — настройки Сглыпы для администраторов бета-групп (режим по умолчанию выключен).",
         parse_mode="HTML",
     )
 
@@ -89,8 +89,8 @@ async def handle_help(message: Message, bot: Bot):
         "🔐 <b>Требование Privacy Mode:</b> чтобы бот видел ссылки и сообщения, сделайте его <b>администратором группы</b> ИЛИ отключите Privacy Mode в @BotFather (<code>/setprivacy</code> → <code>Disable</code>) и удалите с повторным добавлением (перепригласите) бота в группу.\n\n"
         "Команды для администраторов:\n"
         "/quality или /settings — выбрать качество видео (1080p или 720p) для этой группы.\n"
-        "/sglypa — настроить режим Сглыпы (только для администраторов; по умолчанию выключен; вкл/выкл, шанс ответа, очистка памяти — с подтверждением).\n\n"
-        "Мемы и фразы (Сглыпа):\n"
+        "/sglypa — настроить режим Сглыпы (только для администраторов бета-групп; по умолчанию выключен; вкл/выкл, шанс ответа, очистка памяти — с подтверждением).\n\n"
+        "Мемы и фразы (Сглыпа, только в бета-группах):\n"
         "/say — сгенерировать фразу из памяти чата\n"
         "/meme — прислать случайный мем или демотиватор\n"
         "/dem [текст] — сделать демотиватор (в ответ на фото или из архива чата)"
@@ -226,10 +226,11 @@ async def handle_media_links(message: Message, bot: Bot):
 
     # 1. Проверяем кэш Redis для мгновенной отдачи с учетом качества
     try:
-        clean_key = f"cache:{quality}:{clean_url(raw_url)}"
-        cached_data = await redis_manager.get(clean_key)
-        data = json.loads(cached_data) if cached_data else None
-        if data and is_current_cached_media(data):
+        for cache_key in media_cache_keys(raw_url, quality):
+            cached_data = await redis_manager.get(cache_key)
+            data = json.loads(cached_data) if cached_data else None
+            if not data or not is_current_cached_media(data):
+                continue
             media_type = data.get("media_type", "video")
             logger.info(
                 f"Найден кэш ({media_type}) для {raw_url}, мгновенная отправка по file_id..."

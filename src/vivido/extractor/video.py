@@ -13,9 +13,10 @@ import yt_dlp
 from yt_dlp.utils import DownloadError
 
 from vivido.core.config import get_settings
+from vivido.core.constants import youtube_video_id
 from vivido.extractor.cookies import find_cookie_file
 from vivido.extractor.exceptions import MediaLimitError
-from vivido.extractor.lux import download_lux_video, lux_youtube_url
+from vivido.extractor.lux import download_lux_video
 from vivido.logger import logger
 from vivido.schemas import MediaResult
 
@@ -464,10 +465,11 @@ def extract_video_info(
     except _RetryableVideoError as exc:
         logger.warning(f"Не удалось извлечь видео для {url}: {exc}")
 
-    lux_url = lux_youtube_url(url)
-    if not lux_url or not get_settings().lux_fallback_enabled:
+    video_id = youtube_video_id(url)
+    if not video_id or not get_settings().lux_fallback_enabled:
         return None
 
+    lux_url = f"https://www.youtube.com/watch?v={video_id}"
     logger.info(f"Пробуем резерв Lux для {lux_url}")
     try:
         result = _extract_video_with_lux(lux_url, max_height, max_duration_sec, base_dir)

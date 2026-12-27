@@ -144,8 +144,13 @@ async def test_quality_command_answers_user_when_redis_down(monkeypatch):
     assert "Redis" in msg.answer.call_args.args[0]
 
 
+@pytest.fixture
+def sglypa_beta_open(monkeypatch):
+    monkeypatch.setattr(sglypa_mod, "_sglypa_available", AsyncMock(return_value=True))
+
+
 @pytest.mark.asyncio
-async def test_say_command_answers_user_when_redis_down(monkeypatch):
+async def test_say_command_answers_user_when_redis_down(monkeypatch, sglypa_beta_open):
     msg = _group_message("/say")
     monkeypatch.setattr(
         sglypa_mod, "generate_phrase", AsyncMock(side_effect=RuntimeError("Redis down"))
@@ -158,7 +163,7 @@ async def test_say_command_answers_user_when_redis_down(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_meme_command_answers_user_when_photo_store_fails(monkeypatch):
+async def test_meme_command_answers_user_when_photo_store_fails(monkeypatch, sglypa_beta_open):
     msg = _group_message("/meme")
     monkeypatch.setattr(
         sglypa_mod, "get_random_photo", AsyncMock(side_effect=RuntimeError("Redis down"))
@@ -171,7 +176,7 @@ async def test_meme_command_answers_user_when_photo_store_fails(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_meme_command_answers_user_when_media_list_fails(monkeypatch):
+async def test_meme_command_answers_user_when_media_list_fails(monkeypatch, sglypa_beta_open):
     msg = _group_message("/meme")
     monkeypatch.setattr(sglypa_mod, "get_random_photo", AsyncMock(return_value=None))
     monkeypatch.setattr(sglypa_mod, "generate_phrase", AsyncMock(return_value=None))
@@ -186,7 +191,7 @@ async def test_meme_command_answers_user_when_media_list_fails(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dem_command_archive_photo_redis_failure_is_reported(monkeypatch):
+async def test_dem_command_archive_photo_redis_failure_is_reported(monkeypatch, sglypa_beta_open):
     msg = _group_message("/dem")
     monkeypatch.setattr(
         sglypa_mod, "get_random_photo", AsyncMock(side_effect=RuntimeError("Redis down"))
@@ -202,7 +207,7 @@ async def test_dem_command_archive_photo_redis_failure_is_reported(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dem_command_phrase_redis_failure_is_reported(monkeypatch):
+async def test_dem_command_phrase_redis_failure_is_reported(monkeypatch, sglypa_beta_open):
     msg = _group_message("/dem")
     photo = MagicMock()
     photo.file_id = "photo_file_id"
@@ -224,7 +229,7 @@ async def test_dem_command_phrase_redis_failure_is_reported(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sglypa_callback_redis_read_error_shows_alert(monkeypatch):
+async def test_sglypa_callback_redis_read_error_shows_alert(monkeypatch, sglypa_beta_open):
     cb = MagicMock(spec=CallbackQuery)
     cb.message = MagicMock(spec=Message)
     cb.message.chat = MagicMock()
